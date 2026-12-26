@@ -8,6 +8,7 @@
       <el-radio-group v-model="ruleVersion" size="small">
         <el-radio-button value="cn">国服版</el-radio-button>
         <el-radio-button value="global">国际服版</el-radio-button>
+        <el-radio-button value="legacy">旧版</el-radio-button>
       </el-radio-group>
       <template v-if="ruleVersion === 'global'">
         <span class="rule-switch-label">每日拦截次数：</span>
@@ -15,7 +16,7 @@
           <el-option v-for="n in INT_DAILY_RUN_OPTIONS" :key="n" :label="n + ' 次'" :value="n" />
         </el-select>
       </template>
-      <span class="rule-switch-hint">{{ ruleVersionHint }}</span>
+      <span class="rule-switch-hint" :class="{ 'is-deprecated': ruleVersion === 'legacy' }">{{ ruleVersionHint }}</span>
     </div>
 
     <div style="text-align: center; margin-bottom: 20px;">
@@ -208,7 +209,7 @@
 
             <div class="time-section" v-if="expectedDays">
               <h4>期望攒资源时间（按每日产出）</h4>
-              <div class="time-row" v-if="ruleVersion === 'cn'">
+              <div class="time-row" v-if="ruleVersion !== 'global'">
                 <span class="time-server">国服（3.3877 石头/天，18 秘钥/天）</span>
                 <span class="time-val">秘钥策略 {{ fmtDays(expectedDays.cn.key) }} ｜ 全石头 {{ fmtDays(expectedDays.cn.stone) }}</span>
               </div>
@@ -457,7 +458,7 @@
 
             <div class="time-section" v-if="expectedDays">
               <h4>期望攒资源时间（按每日产出）</h4>
-              <div class="time-row" v-if="ruleVersion === 'cn'">
+              <div class="time-row" v-if="ruleVersion !== 'global'">
                 <span class="time-server">国服（3.3877 石头/天，18 秘钥/天）</span>
                 <span class="time-val">秘钥策略 {{ fmtDays(expectedDays.cn.key) }} ｜ 全石头 {{ fmtDays(expectedDays.cn.stone) }}</span>
               </div>
@@ -661,25 +662,35 @@ const keyP = ref(0.1)
 // 角色版“更精确策略计算”：对比两种分配方案取更优（更慢）
 const usePrecise = ref(true)
 
-/* ---------- 洗练规则版本（国服版 / 国际服版）：三个 Tab 共用 ---------- */
+/* ---------- 洗练规则版本（国服版 / 国际服版 / 旧版）：三个 Tab 共用 ---------- */
 
 const RULE_VERSION_KEY = 'affix_rule_version'
 // 国际服每日拦截次数（3/4/5 次），只影响“期望攒资源时间”的每日产出
 const INT_DAILY_RUNS_KEY = 'affix_int_daily_runs'
-// 'cn' = 国服版（默认）；'global' = 国际服版
+// 'cn' = 国服版（默认，已同步国际服新洗练规则；每日产出按国服估算）
+// 'global' = 国际服版（新洗练规则；每日产出按国际服拦截次数估算）
+// 'legacy' = 旧版（已弃用的旧规则，仅作留存纪念；每日产出按国服估算）
 const ruleVersion = ref('cn')
 const intDailyRuns = ref(3)
 
-const ruleVersionHint = computed(() => (
-  ruleVersion.value === 'global'
-    ? '国际服：改造结果与该栏原结果完全相同时，重抽一次数值（不会再抽到原数值）'
-    : '国服：改造可能获得与该栏相同的词条/数值'
-))
+// 求解器里 'global' 代表新规则（完全相同时重抽数值），'cn' 代表旧规则。
+// 国服版与国际服版都用新规则，只有旧版才把 'cn' 交给求解器。
+const solverRuleVersion = computed(() => (ruleVersion.value === 'legacy' ? 'cn' : 'global'))
+
+const ruleVersionHint = computed(() => {
+  if (ruleVersion.value === 'legacy') {
+    return '旧版规则已弃用，仅做留存纪念（改造可能获得与该栏相同的词条/数值）'
+  }
+  if (ruleVersion.value === 'global') {
+    return '国际服：改造结果与该栏原结果完全相同时，重抽一次数值（不会再抽到原数值）'
+  }
+  return '国服：已同步国际服洗练规则（改造结果与该栏原结果完全相同时，重抽一次数值）；每日产出仍按国服估算'
+})
 
 function loadRuleVersion() {
   try {
     const raw = localStorage.getItem(RULE_VERSION_KEY)
-    if (raw === 'cn' || raw === 'global') ruleVersion.value = raw
+    if (raw === 'cn' || raw === 'global' || raw === 'legacy') ruleVersion.value = raw
     const runs = Number(localStorage.getItem(INT_DAILY_RUNS_KEY))
     if (INT_DAILY_RUN_OPTIONS.includes(runs)) intDailyRuns.value = runs
   } catch (e) {
@@ -1268,7 +1279,7 @@ function requestCompute(payload) {
     type: payload.type,
     current: payload.current,
     target: payload.target,
-    options: { p: keyP.value, usePrecise: usePrecise.value, ruleVersion: ruleVersion.value },
+    options: { p: keyP.value, usePrecise: usePrecise.value, ruleVersion: solverRuleVersion.value },
   })
 }
 
@@ -1355,7 +1366,7 @@ function runCompare(type, current, target) {
       type,
       current,
       target,
-      options: { p: keyP.value, usePrecise: usePrecise.value, ruleVersion: ruleVersion.value },
+      options: { p: keyP.value, usePrecise: usePrecise.value, ruleVersion: solverRuleVersion.value },
     })
   })
 }
@@ -1721,6 +1732,11 @@ h1 {
 .rule-switch-hint {
   color: #999;
   font-size: 12px;
+}
+
+.rule-switch-hint.is-deprecated {
+  color: #e6a23c;
+  font-weight: 600;
 }
 
 .container {

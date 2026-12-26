@@ -14,8 +14,8 @@
       <el-button plain type="danger" @click="exitGame" :disabled="!started">退出关卡</el-button>
       <el-button plain :disabled="!started" @click="showExpectation = true">查看期望</el-button>
       <el-checkbox v-model="soundEnabled">启用音效</el-checkbox>
-      <el-tag size="small" :type="isGlobalRule ? 'warning' : 'info'" effect="plain">
-        {{ isGlobalRule ? '国际服版规则' : '国服版规则' }}
+      <el-tag size="small" :type="ruleTagType" effect="plain">
+        {{ ruleLabel }}
       </el-tag>
     </div>
 
@@ -275,8 +275,8 @@
       </div>
       <div v-else-if="expectError" class="expect-error">期望计算失败：{{ expectError }}</div>
       <div v-else class="expect-loading">{{ expectProgress || '期望计算中，请稍候…' }}</div>
-      <p v-if="isGlobalRule" class="dialog-note expect-rule-note">
-        注：当前为国际服版规则（改造结果与该栏改造前完全相同时，会重抽一次数值且不再抽到原数值），期望按该规则计算。
+      <p class="dialog-note expect-rule-note">
+        注：{{ expectRuleNote }}
       </p>
       <div v-if="won" class="again-area">
         <el-button color="#1fa2ff" @click="startSimulation">再来一局</el-button>
@@ -294,13 +294,30 @@ import AffixWorker from '../workers/affix.worker.js?worker&inline'
 const emit = defineEmits(['read-aka'])
 
 const props = defineProps({
-  // 洗练规则版本：'cn' = 国服版（默认）；'global' = 国际服版
+  // 洗练规则版本：'cn' = 国服版（默认）；'global' = 国际服版；'legacy' = 已弃用的旧版规则
   // 由父组件（AffixCalc）统一维护，三个 Tab 共用
   ruleVersion: { type: String, default: 'cn' },
 })
 
-// 是否使用国际服版规则（仅影响随机模拟与期望计算的洗练判定）
-const isGlobalRule = computed(() => props.ruleVersion === 'global')
+// 国服版与国际服版都使用新规则（结果完全相同时重抽数值），只有旧版保留旧规则
+const isNewRule = computed(() => props.ruleVersion !== 'legacy')
+
+const ruleLabel = computed(() => {
+  if (props.ruleVersion === 'legacy') return '旧版规则（已弃用）'
+  if (props.ruleVersion === 'global') return '国际服版规则'
+  return '国服版规则'
+})
+const ruleTagType = computed(() => (props.ruleVersion === 'global' ? 'warning' : 'info'))
+
+const expectRuleNote = computed(() => {
+  if (props.ruleVersion === 'legacy') {
+    return '当前为已弃用的旧版规则（改造可能获得与该栏相同的词条/数值），期望按该规则计算。'
+  }
+  if (props.ruleVersion === 'global') {
+    return '当前为国际服版规则（改造结果与该栏改造前完全相同时，会重抽一次数值且不再抽到原数值），期望按该规则计算。'
+  }
+  return '当前为国服版规则（已同步国际服洗练规则：改造结果与该栏改造前完全相同时，会重抽一次数值且不再抽到原数值），期望按该规则计算。'
+})
 
 
 /* ==================== 游戏常量 ==================== */
@@ -858,8 +875,8 @@ function startWash(gi, type) {
     for (let si = 0; si < 3; si++) {
       if (gear.locks[si]) continue
       if (newSlots[si].effect !== 'wd') {
-        // 国际服版：抽到与原数值相同则重抽一次（不再抽到原数值）
-        newSlots[si].tier = isGlobalRule.value
+        // 新规则（国服版/国际服版）：抽到与原数值相同则重抽一次（不再抽到原数值）
+        newSlots[si].tier = isNewRule.value
           ? randomTierAvoidSame(gear.slots[si].tier)
           : randomTier()
       }
@@ -882,8 +899,8 @@ function startWash(gi, type) {
         if (emptyGear) {
           // 空装备首次改造：本次获得的全部词条阶数固定为 11
           tier = 11
-        } else if (isGlobalRule.value && prev.effect !== 'wd') {
-          // 国际服版新规则：只有效果与数值都与改造前完全相同时，
+        } else if (isNewRule.value && prev.effect !== 'wd') {
+          // 新规则（国服版/国际服版）：只有效果与数值都与改造前完全相同时，
           // 才重抽一次数值（且保证不会再抽到原数值）
           const t = randomTier()
           tier = effect === prev.effect && t === prev.tier
@@ -1011,8 +1028,9 @@ function computeExpectation(current, targetStr) {
       type: mode.value,
       current,
       target: targetStr,
-      // 期望计算跟随规则版本开关（p 用默认 0.1、角色版用精确策略）
-      options: { ruleVersion: props.ruleVersion },
+      // 期望计算跟随规则版本开关（p 用默认 0.1、角色版用精确策略）；
+      // 求解器中 'global' 为新规则、'cn' 为旧规则
+      options: { ruleVersion: isNewRule.value ? 'global' : 'cn' },
     })
   })
   return { id, promise }

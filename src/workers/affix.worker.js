@@ -71,7 +71,8 @@ function ensureSolvers() {
 
 self.onmessage = (e) => {
   const { id, type, current, target, options } = e.data || {}
-  // 洗练规则版本：'cn' = 国服版（默认）；'global' = 国际服版
+  // 求解器的洗练规则：'global' = 新规则（改造结果完全相同时重抽数值）；'cn' = 旧规则
+  // 界面上的国服版 / 国际服版由视图层映射为 'global'，旧版映射为 'cn'
   const ruleVersion = options?.ruleVersion === 'global' ? 'global' : 'cn'
 
   ensureSolvers()
