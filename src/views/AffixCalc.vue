@@ -407,42 +407,39 @@
           <div class="panel result-panel" v-if="result && result.mode === 'character'">
             <h2 class="panel-title">计算结果</h2>
             <div v-if="isDone" class="done-banner">当前角色已满足目标词条，无需操作（d0）。</div>
-            <template v-else>
-              <div class="action-section">
-                <h4>{{ adaptive ? '本轮建议 · 两种策略相同' : '允许秘钥时的下一步操作' }}</h4>
-                <p class="dynamic-tip">本轮按所选策略只洗一件。更新词条后重新计算，剩余目标会重新分配。</p>
-                <div class="gear-action-list">
-                  <div class="gear-action-row" v-for="ga in characterKeyActions" :key="'k' + ga.gear">
-                    <span class="gear-action-gear">装备{{ gearNames[ga.gear - 1] }}</span>
-                    <span v-if="ga.done" class="gear-action-done gear-action-body">本轮无需操作</span>
-                    <div v-else class="gear-action-body">
-                      <ol class="action-list">
-                        <li v-for="(tok, idx) in ga.tokens" :key="idx">{{ translateToken(tok, 'character') }}</li>
-                      </ol>
-                      <AffixForecast v-if="ga.preview" :data="ga.preview" :local="ga.local" :adaptive="adaptive" />
+            <p v-if="!isDone" class="dynamic-tip">
+              {{ adaptive ? '分别计算先洗哪一件最省石头，差额按后续采用最优策略估算。' : '「本轮参考」是当前四件方案的第一步，其余建议按各件的初始目标计算。' }}
+              每洗一次，更新词条后再计算下一步。
+            </p>
+            <div v-for="group in characterStrategies" :key="group.title" class="action-section">
+              <h4 v-if="!isDone">{{ group.title }}</h4>
+              <div class="gear-action-list">
+                <div v-for="ga in group.rows" :key="ga.gear" class="gear-action-row" :class="{ complete: ga.done }">
+                  <div class="gear-action-gear">
+                    装备{{ gearNames[ga.gear - 1] }}
+                    <span v-if="ga.badge" class="gear-badge">{{ ga.badge }}</span>
+                  </div>
+                  <span v-if="ga.done" class="gear-action-done gear-action-body">
+                    {{ ga.unassigned ? '未分配目标，无需洗练' : '已达标' }}
+                  </span>
+                  <div v-else class="gear-action-body">
+                    <div v-if="ga.extraStone > 1e-8" class="gear-context">
+                      先洗这件，期望多用 {{ ga.extraStone < 0.01 ? '不足 0.01' : fmtNum(ga.extraStone) }} 石
                     </div>
+                    <div v-if="ga.local && ga.target" class="gear-context">本件目标 · {{ gearTargetLabel(ga.target) }}</div>
+                    <ol class="action-list">
+                      <li v-for="(tok, idx) in ga.tokens" :key="idx">{{ translateToken(tok, 'character', group.stone) }}</li>
+                    </ol>
+                    <AffixForecast v-if="ga.preview" :data="ga.preview" :local="ga.local" :adaptive="adaptive" character />
                   </div>
                 </div>
-                <p v-if="!adaptive" class="note">允许秘钥策略中的秘钥锁为一次性，本次洗练后自动解除；按全石头期望衡量，变优概率超过 p 才使用秘钥锁，否则回退用石头锁/直接洗练。</p>
               </div>
+              <p v-if="!adaptive && !isDone" class="note">
+                {{ group.stone ? '石头锁为永久锁定，后续洗练前可免费解除。' : '秘钥锁在本次洗练后自动解除。按全石头期望衡量，变优概率超过 p 才使用秘钥锁。' }}
+              </p>
+            </div>
 
-              <div v-if="!adaptive" class="action-section">
-                <h4>全石头策略的下一步操作</h4>
-                <div class="gear-action-list">
-                  <div class="gear-action-row" v-for="ga in characterStoneActions" :key="'s' + ga.gear">
-                    <span class="gear-action-gear">装备{{ gearNames[ga.gear - 1] }}</span>
-                    <span v-if="ga.done" class="gear-action-done gear-action-body">本轮无需操作</span>
-                    <div v-else class="gear-action-body">
-                      <ol class="action-list">
-                        <li v-for="(tok, idx) in ga.tokens" :key="idx">{{ translateToken(tok, 'character', true) }}</li>
-                      </ol>
-                      <AffixForecast v-if="ga.preview" :data="ga.preview" :local="ga.local" :adaptive="adaptive" />
-                    </div>
-                  </div>
-                </div>
-                <p class="note">注：石头锁为永久锁定，可在后续洗练前免费解除；解锁免费。</p>
-              </div>
-
+            <template v-if="!isDone">
               <div class="cost-grid">
                 <div class="cost-item">
                   <div class="cost-num">{{ costParts.allStone }}</div>
@@ -1608,34 +1605,36 @@ function actionTokens(actionStr) {
 }
 
 // 角色版：四件装备各自的下一步动作
-// 新版求解器返回 result.gearActions（每件装备的 keyTokens / stoneTokens）；
-// 旧结果没有该字段时，回退到原来的“单件首步”展示。
-const characterKeyActions = computed(() => characterGearActionRows('keyTokens', 'action'))
-const characterStoneActions = computed(() => characterGearActionRows('stoneTokens', 'stoneOnlyAction'))
-
-function characterGearActionRows(tokensKey, actionKey) {
+// 保持装备原始顺序。单目标可直接比较四件的首步代价，多目标只标出方案参考。
+const characterStrategies = computed(() => {
   const r = result.value
-  if (!r || r.mode !== 'character') return []
-  const actions = Array.isArray(r.gearActions) ? r.gearActions : []
-  if (actions.length) {
-    return actions.map(ga => {
-      const tokens = (ga[tokensKey] && ga[tokensKey].length) ? ga[tokensKey] : ['d0']
-      // 该装备本策略下无需操作（子策略返回 d0）
-      const done = tokens.length === 1 && tokens[0] === 'd0'
-      const key = tokensKey === 'keyTokens'
-      return { gear: ga.gear, done, tokens, local: key ? ga.localKey : ga.localStone, preview: key ? ga.preview : ga.stonePreview }
-    }).filter(ga => !ga.done)
+  if (r?.mode !== 'character') return []
+  const actions = r.gearActions || []
+  const tied = actions.filter(ga => ga.extraStone <= 1e-8).length > 1
+
+  function strategy(title, stone) {
+    const first = (stone ? r.stoneOnlyAction : r.action)?.[0]
+    const rows = actions.map(ga => {
+      const tokens = stone ? ga.stoneTokens : ga.keyTokens
+      const done = tokens[0] === 'd0'
+      const detail = r.detail?.[ga.gear - 1]
+      const target = stone ? detail?.subTargets : detail?.keyTargets
+      let badge = ''
+      if (!done && adaptive.value && ga.extraStone <= 1e-8) badge = tied ? '并列最低' : '期望最低'
+      if (!done && !adaptive.value && first === String(ga.gear)) badge = '本轮参考'
+      return {
+        gear: ga.gear, tokens, done, badge, target, extraStone: ga.extraStone,
+        unassigned: !isDone.value && target === '',
+        local: stone ? ga.localStone : ga.localKey,
+        preview: stone ? ga.stonePreview : ga.preview,
+      }
+    })
+    return { title, stone, rows }
   }
-  // 兼容旧结果（只有单件首步）
-  const fallback = actionTokens(r[actionKey])
-  if (!fallback.length) return []
-  const gear = Number(String(fallback[0]).charAt(0))
-  return [{
-    gear: gear >= 1 && gear <= 4 ? gear : 1,
-    done: fallback.length === 1 && fallback[0] === 'd0',
-    tokens: fallback,
-  }]
-}
+
+  if (isDone.value || adaptive.value) return [strategy('四件装备的下一步 · 两种策略相同', false)]
+  return [strategy('允许秘钥时的下一步操作', false), strategy('全石头策略的下一步操作', true)]
+})
 
 function translateToken(tok, mode, isStone = false) {
   const num = ['', '一', '二', '三', '四']
@@ -2123,7 +2122,7 @@ code {
   line-height: 1.65;
 }
 @media (max-width: 540px) {
-  .gear-action-list .gear-action-row { display: block; }
+  .gear-action-list .gear-action-row:not(.complete) { display: block; }
   .gear-action-gear { display: block; }
 }
 
@@ -2156,8 +2155,25 @@ code {
   min-width: 0;
 }
 
+.gear-badge {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 7px;
+  border-radius: 5px;
+  color: #2452a7;
+  background: #e4efff;
+  font-size: 12px;
+  line-height: 1.8;
+}
+
+.gear-context {
+  font-size: 13px;
+  color: #526784;
+  line-height: 1.7;
+}
+
 .gear-action-done {
-  color: #529b2e;
+  color: #2857be;
   line-height: 2;
 }
 

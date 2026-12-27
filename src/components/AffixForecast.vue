@@ -1,7 +1,7 @@
 <template>
   <details class="forecast">
     <summary>
-      <span>本次{{ local ? '子目标' : '' }}达标 <b>{{ percent(data.done) }}</b></span>
+      <span>本次{{ local ? '子目标' : character ? '角色' : '' }}达标 <b>{{ percent(data.done) }}</b></span>
       <span v-if="data.forced">抽中目标词条 <b>{{ percent(data.hit) }}</b></span>
       <span v-else>改善 <b>{{ percent(data.improved) }}</b></span>
       <span class="link">查看分布</span>
@@ -49,6 +49,7 @@ const props = defineProps({
   data: { type: Object, required: true },
   local: Boolean,
   adaptive: Boolean,
+  character: Boolean,
 })
 const byGain = ref(false)
 const page = ref(1)

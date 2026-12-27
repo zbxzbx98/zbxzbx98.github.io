@@ -375,13 +375,24 @@ function allocate({ gearTexts, cur, targets, candidates, solveGear, options }) {
       stats.portfolios++
       stats.branches += exits.length
       const { stoneOnly: stone, withKeysStone: keyStone, withKeysKeys: keys } = result.expected
+      // 起点就决定换件时，其他件的提示也应采用选中的后续分配。
+      function continueWith(exit, strategy) {
+        const next = exit?.[strategy]
+        if (!next) return
+        const rows = base.slice()
+        rows[g] = exit.need
+        for (const h of after) rows[h] = (next.rows || exit.rows)[h]
+        return { ...next, rows }
+      }
       const improved = {
         stone,
         keyStone,
         keys,
         rows: base,
-        all: result.stoneOnlyAction ? step(g, result, false, false) : exits[result.stoneExit]?.all,
-        key: result.action ? step(g, result, true, false) : exits[result.keyExit]?.key,
+        all: result.stoneOnlyAction
+          ? step(g, result, false, false)
+          : continueWith(exits[result.stoneExit], 'all'),
+        key: result.action ? step(g, result, true, false) : continueWith(exits[result.keyExit], 'key'),
         grouped: result.approx || exits.some((e) => e.grouped),
       }
       // 即使合并分档有误差，也保留已知更省的可行策略。
@@ -434,9 +445,18 @@ function allocate({ gearTexts, cur, targets, candidates, solveGear, options }) {
   const formatCost = (stone, key) => fmt(stone.stone) + '/' + fmt(key.keyStone) + '-' + fmt(key.keys)
   const cost = formatCost(best, keyBest)
   const action = keyBest.key.tokens.join(',')
+  const stoneRows = best.all.rows || best.rows
+  const keyRows = keyBest.key.rows || keyBest.rows
+  // 保留动态策略的首步与概率。其余装备展示各自初始子目标的独立建议，
+  // 直接复用已选方案的单件结果，不能把非首选装备一律当作达标。
+  function gearStep(g, first, rows, withKeys) {
+    if (first.g === g) return first
+    const local = cachedCost(g, rows[g])
+    return local.result ? step(g, local.result, withKeys, true) : null
+  }
   const gearActions = gears.map((g) => {
-    const key = keyBest.key.g === g ? keyBest.key : null
-    const stone = best.all.g === g ? best.all : null
+    const key = gearStep(g, keyBest.key, keyRows, true)
+    const stone = gearStep(g, best.all, stoneRows, false)
     return {
       gear: g + 1,
       keyTokens: key?.tokens ?? ['d0'],
@@ -466,12 +486,12 @@ function allocate({ gearTexts, cur, targets, candidates, solveGear, options }) {
     // 两种策略可能选中不同的初始分配。只取已算过的单件费用，已达标的为零。
     // 这些是固定子目标的期望，动态换件后的总期望不能按此直接相加。
     detail: gears.map((g) => {
-      const stone = cachedCost(g, best.rows[g])
-      const key = cachedCost(g, keyBest.rows[g])
+      const stone = cachedCost(g, stoneRows[g])
+      const key = cachedCost(g, keyRows[g])
       return {
         gear: g + 1,
-        subTargets: format(best.rows[g]),
-        keyTargets: format(keyBest.rows[g]),
+        subTargets: format(stoneRows[g]),
+        keyTargets: format(keyRows[g]),
         cost: formatCost(stone, key),
         expected: { stoneOnly: stone.stone, withKeysStone: key.keyStone, withKeysKeys: key.keys },
       }

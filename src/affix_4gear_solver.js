@@ -1737,16 +1737,16 @@ function solveAdaptive(initial, locks, target, options) {
       }
     }
   }
-  const root = index.get(composition(initial)), old = action[root];
-  const g = initial.indexOf(old), gear = g + 1;
-  const tokens = maskBits(locks[g]).map(i => gear + 'u' + (i + 1));
-  tokens.push(gear + (old === EMPTY || !old ? 'xg' : 'sz'));
-  const first = tokens.join(','), v = value[root];
+  const root = index.get(composition(initial)), v = value[root];
   const amount = Number(v.toFixed(options.digits ?? 6));
   const cost = amount + '/' + amount + '-0';
-  let preview;
-  if (options.preview !== false) {
-    const rows = [];
+
+  // 同一张四件价值表可直接比较所有首步，不必重跑四次。
+  // 先洗指定装备一次（1 石），首洗强制应用，否则较差结果可保留，再按最优策略继续。
+  const gearActions = initial.map((old, g) => {
+    const gear = g + 1;
+    const rows = options.preview === false ? null : [];
+    let firstCost = 1, canImprove = false;
     for (let x = 0; x <= 15; x++) {
       let probability;
       if (old === EMPTY) probability = x === 11 ? hit : x === 0 ? 1 - hit : 0;
@@ -1754,17 +1754,33 @@ function solveAdaptive(initial, locks, target, options) {
       else probability = exclude && old === x ? 0 : chance(old, x);
       if (!probability) continue;
       const remaining = value[index.get(codes[root] - unit[old] + unit[x])];
-      const label = x ? EFFECT[target.name] + x + '阶' : '未获得' + EFFECT[target.name];
-      rows.push({ label, probability, remaining, apply: old === EMPTY || remaining < v - 1e-8 });
+      const improves = remaining < v - 1e-8;
+      const apply = old === EMPTY || improves;
+      firstCost += probability * (apply ? remaining : v);
+      if (improves) canImprove = true;
+      if (rows) {
+        const label = x ? EFFECT[target.name] + x + '阶' : '未获得' + EFFECT[target.name];
+        rows.push({ label, probability, remaining, apply });
+      }
     }
-    preview = forecast(rows, v, old === EMPTY);
-    preview.hit = hit;
-  }
+    // 已经满阶或只缺其他件的覆盖时，不应提示解锁、消耗资源。
+    if (!canImprove) return { gear, keyTokens: ['d0'], stoneTokens: ['d0'] };
+    const tokens = maskBits(locks[g]).map(i => gear + 'u' + (i + 1));
+    tokens.push(gear + (old === EMPTY || !old ? 'xg' : 'sz'));
+    const preview = rows ? forecast(rows, v, old === EMPTY) : undefined;
+    if (preview) preview.hit = hit;
+    return {
+      gear, keyTokens: tokens, stoneTokens: tokens, preview, stonePreview: preview,
+      extraStone: Math.max(0, firstCost - v),
+    };
+  });
+  // 兼容只读单个首步的调用方，并列时仍按原来的顺序选取。
+  const first = gearActions[initial.indexOf(action[root])].keyTokens.join(',');
   return {
     action: first, stoneOnlyAction: first, cost, text: cost + '|' + first,
     expected: { stoneOnly: v, withKeysStone: v, withKeysKeys: 0 },
     approx: false,
-    gearActions: [{ gear, keyTokens: tokens, stoneTokens: tokens, preview, stonePreview: preview }],
+    gearActions,
     graph: { mode: 'adaptive', stoneOnlyStates: value.length, withKeysStates: value.length },
   };
 }

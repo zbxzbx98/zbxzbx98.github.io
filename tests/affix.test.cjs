@@ -98,18 +98,30 @@ test('角色合并求和，单件仍按任一成员达标', () => {
   checkForecast(merged.stonePreview)
 })
 
-test('角色动态分配，保留原装备序号和锁，不建议同时洗四件', () => {
+test('单目标保留四件原顺序和锁，相同状态并列，满阶不建议解锁', () => {
   const r = solveCharacter(four(fresh), 'gj44', globalRules)
   near(r.expected.stoneOnly, 49.36378858)
-  assert.equal(r.gearActions.length, 1)
+  assert.deepEqual(
+    r.gearActions.map((g) => g.gear),
+    [1, 2, 3, 4],
+  )
+  for (const g of r.gearActions) {
+    assert.deepEqual(g.keyTokens, [g.gear + 'xg'])
+    assert.deepEqual(g.stoneTokens, g.keyTokens)
+    near(g.extraStone, 0)
+    checkForecast(g.preview)
+  }
   assert.equal(r.graph.mode, 'adaptive')
-  checkForecast(r.gearActions[0].preview)
-  const max = '0gj15,0wd0,0wd0'
+  const max = '1gj15,0wd0,0wd0'
   const current = [max, max, '1gj1,0wd0,1uy1', max].join('/')
   const next = solveCharacter(current, 'gj60', globalRules)
   assert.equal(next.action, '3u1,3u3,3sz')
   near(next.expected.stoneOnly, 88)
-  near(next.gearActions[0].preview.done, 0.01 / 0.88)
+  near(next.gearActions[2].preview.done, 0.01 / 0.88)
+  assert.deepEqual(
+    next.gearActions.map((g) => g.keyTokens),
+    [['d0'], ['d0'], ['3u1', '3u3', '3sz'], ['d0']],
+  )
   assert.equal(solveCharacter(current, 'gj46', globalRules).action, 'd0')
   near(solveCharacter(four(fresh), 'dr44', globalRules).expected.stoneOnly, 45.219425935)
 })
@@ -146,7 +158,12 @@ test('总阶数够了仍须满足最低覆盖件数，旧规则也支持', () =>
     const need = solveCharacter(current, 'gj4@4', options)
     assert.equal(need.action, '3xg')
     near(need.expected.stoneOnly, solve(fresh, 'gj1', options).expected.stoneOnly)
-    near(need.gearActions[0].preview.done, need.gearActions[0].preview.hit)
+    near(need.gearActions[2].preview.done, need.gearActions[2].preview.hit)
+    assert.deepEqual(
+      need.gearActions.map((g) => g.keyTokens),
+      [['d0'], ['d0'], ['3xg'], ['d0']],
+    )
+    assert.ok(solveCharacter(four(held), 'gj4@4', options).gearActions.every((g) => g.keyTokens[0] === 'd0'))
     assert.equal(solveCharacter(four(held), 'gj4@4', options).action, 'd0')
   }
   near(
@@ -170,7 +187,7 @@ test('合并阶数可在同件累计，覆盖必须来自不同装备', () => {
     'd0',
   )
   const r = solveCharacter(four(fresh), 'bsbj22@2', globalRules)
-  const g = r.gearActions.find((g) => g.preview)
+  const g = r.gearActions.find((g) => g.keyTokens.join(',') === r.action)
   assert.equal(g.localKey, false)
   checkForecast(g.preview)
   near(g.preview.done, 0)
@@ -182,9 +199,12 @@ test('合并阶数可在同件累计，覆盖必须来自不同装备', () => {
 
 test('同次命中两个目标可立即完成，概率按三栏不放回合算', () => {
   const r = solveCharacter(four(fresh), 'uy1,gj1', globalRules)
-  const g = r.gearActions.find((g) => g.preview)
+  const g = r.gearActions.find((g) => g.keyTokens.join(',') === r.action)
   assert.equal(g.localKey, false)
-  assert.equal(r.gearActions.filter((g) => g.preview).length, 1)
+  assert.equal(r.gearActions.filter((g) => g.preview).length, 2)
+  const sub = r.gearActions.find((g) => g.localKey)
+  near(sub.preview.done, solve(fresh, 'gj1', globalRules).preview.done)
+  assert.equal(r.gearActions.filter((g) => g.keyTokens[0] === 'd0').length, 2)
   checkForecast(g.preview)
   checkForecast(g.stonePreview)
   const pBoth =
@@ -206,6 +226,10 @@ test('多目标分别限制覆盖，不能靠合并、交换或快速模式绕�
     assert.ok(r.action.split(',').every((x) => x.startsWith('2')))
     near(r.expected.stoneOnly, solve(missing, 'gj1,uy1', opts).expected.stoneOnly)
     near(r.expected.withKeysKeys, 0)
+    assert.deepEqual(
+      r.gearActions.map((g) => g.keyTokens[0] === 'd0'),
+      [true, false, true, true],
+    )
     const full = solveCharacter(four(fresh), 'gj1@4,uy1@3,dr1@3,bs1@2', opts)
     for (const [name, count] of [
       ['gj', 4],
@@ -286,4 +310,51 @@ test('初始单件期望分别取两种策略的分配，已满足或无目标�
     assert.equal(result.detail[i].cost, '0/0-0')
     assert.deepEqual(result.detail[i].expected, { stoneOnly: 0, withKeysStone: 0, withKeysKeys: 0 })
   }
+})
+
+test('单目标逐件比较先洗一次的期望，含拒绝和首洗强制应用', () => {
+  const current = ['0gj1,0wd0,0wd0', '0gj8,0wd0,0wd0', '0gj13,0wd0,0wd0', fresh].join('/')
+  for (const ruleVersion of ['global', 'cn']) {
+    const r = solveCharacter(current, 'gj44', { ruleVersion })
+    const v = r.expected.stoneOnly
+    for (const g of r.gearActions) {
+      const f = g.preview
+      checkForecast(f)
+      const expected = 1 + f.rows.reduce((sum, x) => sum + x.probability * (x.apply ? x.remaining : v), 0)
+      near(g.extraStone, expected - v)
+    }
+    near(r.gearActions.find((g) => g.keyTokens.join(',') === r.action).extraStone, 0)
+    assert.ok(r.gearActions.some((g) => g.extraStone > 0.1))
+    const silent = solveCharacter(current, 'gj44', { ruleVersion, preview: false })
+    assert.deepEqual(
+      silent.gearActions.map((g) => g.keyTokens),
+      r.gearActions.map((g) => g.keyTokens),
+    )
+    assert.ok(silent.gearActions.every((g) => !g.preview && !g.stonePreview))
+  }
+})
+
+test('两种策略逐件返回解锁、洗法和概率，其余件沿用各自子目标', () => {
+  const current = '1fy1,0gj1,0wd0'
+  const r = solveCharacter(four(current), 'gj4@4,uy4@4', globalRules)
+  const one = solve(current, 'gj1,uy1', globalRules)
+  assert.equal(r.gearActions.length, 4)
+  for (const g of r.gearActions) {
+    for (const [tokens, unlock, action, preview] of [
+      [g.keyTokens, one.preUnlock, one.action, g.preview],
+      [g.stoneTokens, one.stoneOnlyPreUnlock, one.stoneOnlyAction, g.stonePreview],
+    ]) {
+      assert.deepEqual(
+        tokens,
+        [...unlock.map((n) => 'u' + n), ...action.split(',')].map((x) => g.gear + x),
+      )
+      checkForecast(preview)
+    }
+    assert.ok(g.localKey && g.localStone)
+  }
+  const merged = solveCharacter(four('0bs1,0bj1,0wd0'), 'bsbj10', globalRules)
+  assert.deepEqual(
+    merged.gearActions.map((g) => g.stoneTokens),
+    [['1sz'], ['d0'], ['d0'], ['d0']],
+  )
 })
