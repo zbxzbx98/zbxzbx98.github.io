@@ -227,7 +227,7 @@
         </el-tab-pane>
 
         <!-- ==================== 角色装备词条计算 ==================== -->
-        <el-tab-pane label="角色装备词条计算" name="character">
+        <el-tab-pane label="角色装备词条计算" name="character" lazy>
           <div class="panel save-panel">
             <h3 class="panel-title">存档/读取</h3>
             <div class="save-row">
@@ -499,7 +499,7 @@
         </el-tab-pane>
 
         <!-- ==================== 洗词条模拟器 ==================== -->
-        <el-tab-pane label="洗词条模拟器" name="simulator">
+        <el-tab-pane label="洗词条模拟器" name="simulator" lazy>
           <AffixSimulator ref="simulatorRef" :rule-version="ruleVersion" @read-aka="openAkaForSimulator" />
         </el-tab-pane>
       </el-tabs>
@@ -1670,29 +1670,43 @@ function translateToken(tok, mode, isStone = false) {
 
 const vantaRef = ref()
 let vantaEffect
+let backgroundFrame
+
+// 先绘制可操作的表单，再启动 WebGL。背景不可用时仍能正常计算。
+function startBackground() {
+  if (!vantaRef.value) return
+  try {
+    vantaEffect = NET({
+      el: vantaRef.value,
+      THREE: THREE,
+      mouseControls: true,
+      touchControls: true,
+      gyroControls: false,
+      minHeight: 200.0,
+      minWidth: 200.0,
+      scale: 1.0,
+      scaleMobile: 1.0,
+      color: 0xc7d1e8,
+      backgroundColor: 0xffffff,
+      points: 13.0,
+      maxDistance: 21.0,
+      spacing: 16.0,
+    })
+  } catch (error) {
+    console.warn('洗练页背景加载失败', error)
+  }
+}
 
 onMounted(() => {
-  vantaEffect = NET({
-    el: vantaRef.value,
-    THREE: THREE,
-    mouseControls: true,
-    touchControls: true,
-    gyroControls: false,
-    minHeight: 200.0,
-    minWidth: 200.0,
-    scale: 1.0,
-    scaleMobile: 1.0,
-    color: 0xc7d1e8,
-    backgroundColor: 0xffffff,
-    points: 13.0,
-    maxDistance: 21.0,
-    spacing: 16.0,
+  backgroundFrame = requestAnimationFrame(() => {
+    backgroundFrame = requestAnimationFrame(startBackground)
   })
   // 洗练规则版本（国服版 / 国际服版）：三个 Tab 共用，读取本地存储
   loadRuleVersion()
 })
 
 onUnmounted(() => {
+  cancelAnimationFrame(backgroundFrame)
   if (vantaEffect) vantaEffect.destroy()
   stopElapsed()
   releaseWorker()
