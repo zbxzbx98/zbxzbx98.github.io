@@ -272,7 +272,7 @@
 
           <div class="panel">
             <h2 class="panel-title">② 角色目标词条（最多 5 个，四件装备合计）</h2>
-            <p class="panel-note">同一行下拉可多选词条并合并为同一目标：四件装备上任意词条达到该目标即累计贡献阶数（如 暴击伤害+暴击率 总 22 阶 = bsbj22）。不同行的目标仍需同时满足；所有词条全局不可重复。</p>
+            <p class="panel-note">每行可多选词条，四件上的阶数累加。同件出现多条只算覆盖一件。每一行的目标都要满足。</p>
             <div class="preset-row">
               <span class="preset-label">一键设置：</span>
               <el-button size="small" @click="applyCharacterTargetPreset('uy')">优越</el-button>
@@ -288,6 +288,12 @@
                 <el-select v-model="t.tier" style="width: 230px" :disabled="!t.effects || !t.effects.length" placeholder="选择总阶数">
                   <el-option v-for="opt in charTierOptions(t.effects)" :key="opt.value" :label="opt.label" :value="opt.value" />
                 </el-select>
+                <el-select :model-value="t.minGears || 1" @update:model-value="t.minGears = $event"
+                  aria-label="最低覆盖件数" style="width: 134px" :disabled="!t.effects?.length">
+                  <el-option label="覆盖不限" :value="1" />
+                  <el-option v-for="n in [2, 3, 4]" :key="n" :label="'至少 ' + n + ' 件'" :value="n" />
+                </el-select>
+                <span v-if="t.effects?.length" class="coverage" :class="{ missing: coveredGears(t) < (t.minGears || 1) }">已覆盖 {{ coveredGears(t) }} 件</span>
                 <el-button v-if="characterTargets.length > 1" text type="danger" @click="removeTarget(characterTargets, i)">删除</el-button>
               </div>
             </div>
@@ -295,10 +301,10 @@
               <el-button color="#1fa2ff" plain :disabled="characterTargets.length >= 5" @click="addTarget(characterTargets, 5, 44)">+ 添加目标词条</el-button>
             </div>
             <div class="rule-note">
-              校验规则：单个目标（含合并词条）总阶数 ≤ 60；全部目标总阶数 ≤ 180；各目标阶数 ÷15 向上取整后相加 ≤ 12（即四件装备共 12 栏）。
+              选「攻击力 · 阶数4 · 至少 4 件」，每件就都需要攻击力。每行最多 60 阶，合计最多 180 阶，四件共 12 栏。
             </div>
             <div class="algorithm-note">
-              新版单一词条目标按四件总阶数动态选择下一件装备。合并目标按成员阶数累加。合并、多目标和旧版采用分装备近似计算。
+              单一词条按四件状态精确求解。多目标和合并词条会比较不同分配，估算洗出额外阶数后能省下的资源。
             </div>
           </div>
 
@@ -311,7 +317,7 @@
             </div>
             <div class="p-row" style="margin-top: 10px;">
               <el-checkbox v-model="usePrecise">使用更精确策略计算</el-checkbox>
-              <span class="p-value-note">分装备计算时，勾选可比较更多分配方案。新版单一词条始终按四件动态计算。</span>
+              <span class="p-value-note">多目标和合并词条会搜索更多分配方案。手机计算较慢时可取消勾选。</span>
             </div>
           </div>
 
@@ -403,8 +409,8 @@
             <div v-if="isDone" class="done-banner">当前角色已满足目标词条，无需操作（d0）。</div>
             <template v-else>
               <div class="action-section">
-                <h4>{{ adaptive ? '本轮建议 · 两种策略相同' : '允许秘钥时的下一步操作（四件装备）' }}</h4>
-                <p v-if="adaptive" class="dynamic-tip">四件合计达标即可。本轮只洗下方这一件，更新词条后重新计算下一步。</p>
+                <h4>{{ adaptive ? '本轮建议 · 两种策略相同' : '允许秘钥时的下一步操作' }}</h4>
+                <p class="dynamic-tip">本轮按所选策略只洗一件。更新词条后重新计算，剩余目标会重新分配。</p>
                 <div class="gear-action-list">
                   <div class="gear-action-row" v-for="ga in characterKeyActions" :key="'k' + ga.gear">
                     <span class="gear-action-gear">装备{{ gearNames[ga.gear - 1] }}</span>
@@ -413,7 +419,7 @@
                       <ol class="action-list">
                         <li v-for="(tok, idx) in ga.tokens" :key="idx">{{ translateToken(tok, 'character') }}</li>
                       </ol>
-                      <AffixForecast v-if="ga.preview" :data="ga.preview" :local="result.approx" :adaptive="adaptive" />
+                      <AffixForecast v-if="ga.preview" :data="ga.preview" :local="ga.local" :adaptive="adaptive" />
                     </div>
                   </div>
                 </div>
@@ -421,7 +427,7 @@
               </div>
 
               <div v-if="!adaptive" class="action-section">
-                <h4>全石头策略的下一步操作（四件装备）</h4>
+                <h4>全石头策略的下一步操作</h4>
                 <div class="gear-action-list">
                   <div class="gear-action-row" v-for="ga in characterStoneActions" :key="'s' + ga.gear">
                     <span class="gear-action-gear">装备{{ gearNames[ga.gear - 1] }}</span>
@@ -430,7 +436,7 @@
                       <ol class="action-list">
                         <li v-for="(tok, idx) in ga.tokens" :key="idx">{{ translateToken(tok, 'character', true) }}</li>
                       </ol>
-                      <AffixForecast v-if="ga.preview" :data="ga.preview" :local="result.approx" :adaptive="adaptive" />
+                      <AffixForecast v-if="ga.preview" :data="ga.preview" :local="ga.local" :adaptive="adaptive" />
                     </div>
                   </div>
                 </div>
@@ -453,16 +459,16 @@
               </div>
             </template>
 
-            <div class="meta-line" v-if="result.approx">分装备估算，概率仅对应各件子目标。洗出额外阶数后可重新计算。<span v-if="result.groupedTiers">合并组合较多，部分阶数已分组估算。</span></div>
+            <div class="meta-line" v-if="result.approx">多目标与合并目标为近似估算。已比较 {{ result.graph.plans }} 个初始方案，评估 {{ result.graph.branches }} 个后续分配。<span v-if="result.groupedTiers">合并组合较多，部分阶数已分组估算。</span></div>
             <div class="gear-detail" v-if="result.detail && result.detail.length">
-              <h4>各装备子目标与期望</h4>
+              <h4>初始参考分配 · 随洗练结果调整</h4>
               <div class="gear-detail-row" v-for="d in result.detail" :key="d.gear">
                 <span class="detail-gear">装备{{ gearNames[d.gear - 1] }}：</span>
-                <span class="detail-sub">{{ d.subTargets ? '子目标 ' + translateCodes(d.subTargets).replaceAll('或', '＋') : '无需洗练' }}</span>
-                <span class="detail-cost">期望 {{ d.cost }}</span>
+                <span class="detail-sub">{{ d.subTargets ? '全石头 ' + translateCodes(d.subTargets).replaceAll('或', '＋') : '全石头 无要求' }}</span>
+                <span class="detail-cost">{{ d.keyTargets === d.subTargets ? '秘钥同上' : '秘钥 ' + (translateCodes(d.keyTargets).replaceAll('或', '＋') || '无要求') }}</span>
               </div>
             </div>
-            <div class="meta-line" v-if="result.graph && result.graph.mode !== 'decomposed'">
+            <div class="meta-line" v-if="result.graph?.stoneOnlyStates">
               求解规模：全石头 {{ result.graph.stoneOnlyStates }} 状态 / 允许秘钥 {{ result.graph.withKeysStates }} 状态
             </div>
 
@@ -670,7 +676,7 @@ const characterTargets = ref([blankTarget(44)])
 // 秘钥策略下，仅当本次洗练有超过 p 的概率到达更优状态时才使用秘钥锁
 const keyP = ref(0.1)
 
-// 角色版“更精确策略计算”：对比两种分配方案取更优（更慢）
+// 角色版多目标和合并目标的搜索预算
 const usePrecise = ref(true)
 
 /* ---------- 洗练规则版本（国服版 / 国际服版 / 旧版）：三个 Tab 共用 ---------- */
@@ -855,9 +861,13 @@ function gearToken(gear) {
 }
 
 // 目标 token：多选词条代号直接拼接 + 阶数，如 bsbj11
+function coveredGears(t) {
+  return characterGears.value.filter(g => g.slots.some(s => t.effects.includes(s.effect) && s.tier > 0)).length
+}
+
 function targetToken(t) {
   if (!t.effects || !t.effects.length) return ''
-  return `${t.effects.join('')}${t.tier}`
+  return t.effects.join('') + t.tier + (t.minGears > 1 ? '@' + t.minGears : '')
 }
 
 const singleCurrentPreview = computed(() => gearToken(singleGear.value))
@@ -1181,9 +1191,9 @@ function validateTargets(targets, max, maxTier) {
   if (maxTier === 60) {
     const sum = list.reduce((s, t) => s + t.tier, 0)
     if (sum > 180) return `全部目标词条总阶数为 ${sum}，超过上限 180。`
-    const slots = list.reduce((s, t) => s + Math.ceil(t.tier / 15), 0)
+    const slots = list.reduce((s, t) => s + Math.max(t.minGears || 1, Math.ceil(t.tier / 15)), 0)
     if (slots > 12) {
-      return `按单栏最高 15 阶计算，共需要 ${slots} 个词条栏位，超过四件装备合计 12 栏。`
+      return `按覆盖件数和单栏最高 15 阶计算，共需要 ${slots} 个词条栏位，超过四件装备合计 12 栏。`
     }
   }
 
@@ -1256,6 +1266,7 @@ function handleWorkerMessage(e) {
 function formatProgress(info) {
   const phase = info.phase || ''
   const mode = phase.includes('key') ? '允许秘钥' : '全石头'
+  if (phase === 'allocation') return '正在计算装备' + info.gear + '洗练后的分配…'
   if (phase === 'compare') {
     return '正在对比分配方案，请稍候…'
   }
@@ -1631,8 +1642,9 @@ function characterGearActionRows(tokensKey, actionKey) {
       const tokens = (ga[tokensKey] && ga[tokensKey].length) ? ga[tokensKey] : ['d0']
       // 该装备本策略下无需操作（子策略返回 d0）
       const done = tokens.length === 1 && tokens[0] === 'd0'
-      return { gear: ga.gear, done, tokens, preview: tokensKey === 'keyTokens' ? ga.preview : ga.stonePreview }
-    })
+      const key = tokensKey === 'keyTokens'
+      return { gear: ga.gear, done, tokens, local: key ? ga.localKey : ga.localStone, preview: key ? ga.preview : ga.stonePreview }
+    }).filter(ga => !ga.done)
   }
   // 兼容旧结果（只有单件首步）
   const fallback = actionTokens(r[actionKey])
@@ -1805,6 +1817,8 @@ h1 {
   flex-wrap: wrap;
 }
 
+.coverage { font-size: 12px; color: #318160; }
+.coverage.missing { color: #b66318; }
 .slot-label {
   min-width: 52px;
   font-weight: bold;

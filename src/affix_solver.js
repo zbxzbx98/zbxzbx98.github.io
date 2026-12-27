@@ -133,7 +133,7 @@ function parse(current, target, sum) {
 
 // 一个状态只存三栏编号和锁掩码。只合并同目标、同权重的可交换成员。
 // 单件目标按“任一达标”分组，角色合并目标按各成员的阶数相加。
-function buildShapes(input, globalRules, level) {
+function buildShapes(input, globalRules, level, options) {
   const { slots, targets } = input
   const groups = []
   const codes = [{ id: 0, group: 0, label: '空', mass: 1, target: -1 }]
@@ -154,7 +154,7 @@ function buildShapes(input, globalRules, level) {
     // 大型合并目标按下界计贡献，保留实际起点和达标分界，避免高估。
     const cuts = new Set([1])
     if (t) {
-      cuts.add(t.req)
+      for (const boundary of t.thresholds || [t.req]) cuts.add(boundary)
       if (t.sum) for (const slot of slots) if (g.names.includes(slot.name)) cuts.add(slot.tier)
       if (level < 3) {
         if (globalRules && t.req !== 1) {
@@ -193,6 +193,19 @@ function buildShapes(input, globalRules, level) {
     const g = groups.find((group) => group.names.includes(slot.name))
     return g.classes.find((c) => c.low <= slot.tier && slot.tier <= c.high).id
   })
+  // 先计数，再分配数组。排除同一成员在两栏或三栏中重复出现的组合。
+  const n = codes.length - 1
+  let count = n * (1 + n) ** 2
+  for (const g of groups) {
+    const k = g.classes.length
+    if (g.names.length === 1) count -= (2 + 3 * n) * k * k - 2 * k ** 3
+    if (g.names.length === 2) count -= k ** 3
+  }
+  if (!initial[0])
+    count += initial.reduce((v, x) => (x ? v * groups[codes[x].group - 1].classes.length : v), 1)
+  if (count > 4300) return null
+  if (level < 2 && count > options.sumLimit && targets.some((t) => t.sum)) return null
+  if (options.acceptSize && !options.acceptSize(count, level)) return false
   const shapes = []
   let start = -1
   const left = [3, ...groups.map((g) => g.names.length)]
@@ -211,14 +224,30 @@ function buildShapes(input, globalRules, level) {
       }
       return true
     }
-    const goal = targets.every((t, j) => {
+    const values = targets.map((t, j) => {
       let v = 0
       for (const x of a) if (codes[x].target === j) v = t.sum ? v + codes[x].low : Math.max(v, codes[x].low)
-      return v >= t.req
+      return v
     })
+    // 当前件可随时停手。每个出口给出该件最低贡献和改洗剩余装备的成本。
+    // 两种资源策略独立选择出口，满足多个条件时不能平均或重复计算。
+    let exitStone, exitKey
+    if (input.exits) {
+      for (const exit of input.exits) {
+        if (!exit.need.every((x, j) => values[j] >= x)) continue
+        if (!exitStone || exit.stone < exitStone.stone) exitStone = exit
+        if (
+          !exitKey ||
+          exit.keyStone < exitKey.keyStone - 1e-9 ||
+          (Math.abs(exit.keyStone - exitKey.keyStone) <= 1e-9 && exit.keys < exitKey.keys)
+        )
+          exitKey = exit
+      }
+    }
+    const goal = input.exits ? exitStone?.stone === 0 : targets.every((t, j) => values[j] >= t.req)
     if (a.every((x, k) => x === initial[k])) start = shapes.length
     const occ = (a[0] ? 1 : 0) | (a[1] ? 2 : 0) | (a[2] ? 4 : 0)
-    shapes.push({ index: shapes.length, a: a.slice(), occ, goal, blocks: [] })
+    shapes.push({ index: shapes.length, a: a.slice(), occ, goal, exitStone, exitKey, blocks: [] })
     return shapes.length <= 4300
   }
   if (!visit(0)) return null
@@ -332,7 +361,7 @@ function buildBlocks(model, globalRules) {
 }
 
 // 同栏位、不同永久锁集合之间的前置费用。策略穷举所有保护集合，
-// 包括免费解除旧锁。新增保护沿用页面的全石锁或全秘钥锁两种动作。
+// 包括免费解除旧锁。双新增锁允许混用，按模拟器先石锁再秘钥锁计费。
 const plans = masks.map((valid) =>
   valid.map((lock) => {
     const actions = []
@@ -343,24 +372,56 @@ const plans = masks.map((valid) =>
         const wash = 1 + pop[protect]
         actions.push({ d, keep: protect, stone: wash + buy, key: 0 })
         if (buy) actions.push({ d, keep: kept, stone: wash, key: buy * 10 })
+        if (buy === 5) {
+          for (const keep of [1, 2, 4]) {
+            if (protect & keep) actions.push({ d, keep, stone: wash + 2, key: 30 })
+          }
+        }
       }
+    }
+    // 每个原锁集合至多 24 个秘钥动作，一位记录一个固定门槛判断。
+    let bit = 1
+    for (const a of actions) {
+      if (!a.key) continue
+      a.bit = bit
+      bit *= 2
     }
     return actions
   }),
 )
 
+// 只为“永久锁是保护集合的子集”的组合分配累加器。
+// 全石头每种三栏状态 14 项，含秘钥 38 项，避免为 7 × 14 项全部留内存。
+const accumulator = masks[7].map(() => new Int8Array(14))
+let keyStride = 0
+for (const lock of masks[7]) {
+  for (let d = 0; d < 14; d++) {
+    if (((d >> 1) & lock) === lock) accumulator[lock][d] = keyStride++
+  }
+}
+
 // 原地洗练允许拒绝较差结果。按后续成本升序确定状态，增量计算
 // (洗练费用 + Σ已接受 pV) / Σ已接受 p。单独购锁/解锁只用于初值，
 // 最终必须回到原动作集合校正。堆中每个状态至多出现一次。
-function initialize(shapes, probability, ref, p, V, K, better) {
+function initialize(shapes, probability, ref, p, V, K, better, scratch) {
   const n = V.length
   const heap = new Int32Array(n),
     pos = new Int32Array(n).fill(-1)
-  const sum = new Float64Array(n * 14),
-    mass = new Float64Array(n * 14)
-  const keys = ref ? new Float64Array(n * 14) : null
+  const stride = ref ? keyStride : 14
+  const capacity = shapes.length * stride
+  // 同一次请求内，全石头、秘钥以及其他候选串行复用，结果不引用这块内存。
+  const length = (ref ? 3 : 2) * capacity
+  if (!scratch.buffer || scratch.buffer.length < length) {
+    scratch.buffer = new Float64Array(length)
+  } else {
+    scratch.buffer.fill(0, 0, length)
+  }
+  const sum = scratch.buffer.subarray(0, capacity)
+  const mass = scratch.buffer.subarray(capacity, 2 * capacity)
+  const keys = ref ? scratch.buffer.subarray(2 * capacity, length) : null
   let size = 0
-  const less = (u, v) => V[u] < V[v] || (V[u] === V[v] && K[u] < K[v])
+  // 堆与动作选择使用相同的浮点并列规则，避免先确定石耗相等但秘钥更多的状态。
+  const less = (u, v) => better(V[u], K[u], V[v], K[v])
   function place(i, u) {
     heap[i] = u
     pos[u] = i
@@ -386,6 +447,10 @@ function initialize(shapes, probability, ref, p, V, K, better) {
         offer(id, 0, 0)
         continue
       }
+      if (s.exitStone) {
+        if (ref) offer(id, s.exitKey.keyStone, s.exitKey.keys)
+        else offer(id, s.exitStone.stone, 0)
+      }
       for (const protect of masks[s.occ]) {
         if ((protect & lock) !== lock) continue
         const price = 10 * (prices[pop[protect]] - prices[pop[lock]])
@@ -393,7 +458,7 @@ function initialize(shapes, probability, ref, p, V, K, better) {
         for (let d = protect * 2; d <= protect * 2 + 1; d++) {
           const block = s.blocks[d]
           if (!block) continue
-          const a = id * 14 + d
+          const a = s.index * stride + (ref ? accumulator[lock][d] : d)
           if (price) {
             let chance = 0
             const bound = ref[id] - 1e-11 * Math.max(1, ref[id])
@@ -429,9 +494,10 @@ function initialize(shapes, probability, ref, p, V, K, better) {
     }
     for (let d = 0; d < 14; d++) {
       if (!target.blocks[d] || ((d >> 1) & lock) !== lock || (!ref && d >> 1 !== lock)) continue
+      const offset = ref ? accumulator[lock][d] : d
       for (const row of target.blocks[d].rows) {
         const id = row * 7 + lock,
-          a = id * 14 + d
+          a = row * stride + offset
         if (pos[id] === -2 || !sum[a]) continue
         const q = probability(shapes[row], target, d)
         if (!q) continue
@@ -447,7 +513,7 @@ function initialize(shapes, probability, ref, p, V, K, better) {
 // 每次扫描对同一内容只算一次 (保留锁集合,保护集合,洗法) 的期望，
 // 再给不同原锁状态复用。保留状态与起点相同时解析消去自环。
 function optimize(model, probability, input, options, ref) {
-  const { shapes, start } = model
+  const { shapes } = model
   const p = options.p >= 0 && options.p <= 1 && typeof options.p === 'number' ? options.p : 0.1
   const V = new Float64Array(shapes.length * 7).fill(Infinity),
     K = new Float64Array(V.length)
@@ -456,32 +522,52 @@ function optimize(model, probability, input, options, ref) {
     const tol = eps * Math.max(1, v, w)
     return w === Infinity || v < w - tol || (Math.abs(v - w) <= tol && k < l - eps * Math.max(1, k, l))
   }
-  initialize(shapes, probability, ref, p, V, K, better)
+  initialize(shapes, probability, ref, p, V, K, better, options.scratch || {})
   const sums = new Float64Array(98),
     keys = new Float64Array(98),
     mass = new Float64Array(98)
   const active = new Uint8Array(98)
   let iterations = 0,
-    action,
     residual
-  const root = start * 7 + input.lock
-  const gateBound = ref ? ref[root] - eps * Math.max(1, ref[root]) : 0
+  // 混锁先扣永久锁，不能把购锁本身当成洗出更好结果。
+  const gateLimit = (id, retained) => {
+    const v = Math.min(ref[id], ref[retained])
+    return v - eps * Math.max(1, v)
+  }
+  // 先校正剩余成本低的状态，让它们在同一轮就能被前驱使用。
+  const ordered = shapes.slice().sort((a, b) => V[a.index * 7] - V[b.index * 7])
+  const blocked = ref ? new Uint32Array(V.length) : null
+  const choices = new Array(V.length)
   do {
     residual = 0
-    for (const s of shapes) {
+    for (const s of ordered) {
       if (s.goal) continue
       active.fill(0)
       const offset = s.index * 7
-      for (const [index, lock] of masks[s.occ].entries()) {
-        const id = offset + lock
-        let best = Infinity,
-          bestKeys = Infinity
+      const valid = masks[s.occ]
+      for (let index = 0; index < valid.length; index++) {
+        const id = offset + valid[index]
+        let best = (ref ? s.exitKey?.keyStone : s.exitStone?.stone) ?? Infinity
+        let bestKeys = ref ? (s.exitKey?.keys ?? Infinity) : 0
+        let chosen
         for (const a of plans[s.occ][index]) {
           const { d, keep, key } = a,
             block = s.blocks[d]
-          if (!block || (key && (!ref || p === 1))) continue
+          if (!block || (key && (!ref || p === 1 || blocked[id] & a.bit))) continue
           const b = keep * 14 + d,
             retained = offset + keep
+          if (key && !iterations) {
+            const bound = gateLimit(id, retained)
+            let chance = 0
+            for (const row of block.rows) {
+              if (ref[row * 7 + keep] < bound) chance += probability(s, shapes[row], d)
+              if (chance > p + 1e-14) break
+            }
+            if (chance <= p + 1e-14) {
+              blocked[id] |= a.bit
+              continue
+            }
+          }
           if (!active[b]) {
             let den = 0,
               value = 0,
@@ -502,14 +588,6 @@ function optimize(model, probability, input, options, ref) {
             sums[b] = value
             keys[b] = token
           }
-          if (key) {
-            const bound = ref[id] - eps * Math.max(1, ref[id])
-            let chance = 0
-            for (const row of block.rows) {
-              if (ref[row * 7 + keep] < bound) chance += probability(s, shapes[row], d)
-            }
-            if (chance <= p + 1e-14) continue
-          }
           let v = sums[b] + a.stone,
             k = keys[b] + key
           if (id === retained) {
@@ -523,19 +601,21 @@ function optimize(model, probability, input, options, ref) {
           if (better(v, k, best, bestKeys)) {
             best = v
             bestKeys = k
-            if (id === root) action = a
+            chosen = a
           }
         }
         if (!Number.isFinite(best)) throw Error('当前分配无法达成，请检查目标。')
-        residual = Math.max(residual, Math.abs(best - V[id]), Math.abs(bestKeys - K[id]))
+        // 空装只可能是起点，首洗必出第一栏，没有转移会回到空装。
+        if (s.occ) residual = Math.max(residual, Math.abs(best - V[id]), Math.abs(bestKeys - K[id]))
         V[id] = best
         K[id] = bestKeys
+        choices[id] = chosen
       }
     }
     iterations++
     if (iterations >= (options.maxIterations ?? 500) && residual > 1e-8) throw Error('洗练策略未收敛。')
   } while (residual > Math.max(1e-8, options.epsilon ?? 0))
-  return { V, K, ref, gateBound, stone: V[root], keys: K[root], action, iterations, better }
+  return { V, K, ref, gateLimit, choices, iterations, better }
 }
 
 // 按“洗出什么”列出原始结果；是否应用由本轮结算后的锁状态决定。
@@ -559,11 +639,12 @@ function forecast(rows, baseline, forced) {
 }
 
 function describe(run, input, model, probability, preview) {
-  const a = run.action
+  const root = model.start * 7 + input.lock
+  const a = run.choices[root]
   if (!a) return { action: '', unlock: [], newLocks: [] }
   const protect = a.d >> 1
-  const newLocks = bits(protect & ~input.lock)
-  const tokens = newLocks.map((n) => (a.key ? 's' : 'S') + n)
+  const newLocks = bits(protect & ~a.keep)
+  const tokens = [...bits(a.keep & ~input.lock).map((n) => 'S' + n), ...newLocks.map((n) => 's' + n)]
   tokens.push(a.d & 1 ? 'sz' : 'xg')
   const plan = { action: tokens.join(','), unlock: bits(input.lock & ~protect), newLocks }
   if (preview) {
@@ -578,7 +659,7 @@ function describe(run, input, model, probability, preview) {
       const q = probability(s, t, a.d)
       if (q <= 1e-15) continue
       if (t.a.some((x) => model.codes[x].target >= 0)) hit += q
-      if (a.key && run.ref[next] < run.gateBound) gate += q
+      if (a.key && run.ref[next] < run.gateLimit(root, keep)) gate += q
       const label = t.a
         .map((x, i) => {
           const slot = input.slots[i],
@@ -599,7 +680,7 @@ function describe(run, input, model, probability, preview) {
         apply && s.occ && Math.abs(run.V[next] - run.V[keep]) < 1e-8 && run.K[next] < run.K[keep]
       rows.push({ label, probability: q, remaining: run.V[next], apply, savesKeys: !!savesKeys })
     }
-    plan.preview = forecast(rows, s.occ ? run.V[keep] : run.stone, !s.occ)
+    plan.preview = forecast(rows, s.occ ? run.V[keep] : run.V[root], !s.occ)
     plan.preview.hit = hit
     if (a.key) plan.preview.gate = gate
   }
@@ -608,47 +689,93 @@ function describe(run, input, model, probability, preview) {
 
 function solve(current, target, options = {}) {
   const input = parse(current, target, options.sumMembers === true)
-  const done = input.targets.every(({names, sum, req}) => {
-    const tiers = input.slots.filter(s => names.includes(s.name)).map(s => s.tier)
-    return sum ? tiers.reduce((v, x) => v + x, 0) >= req : tiers.some(x => x >= req)
-  })
+  if (options.continuation) {
+    const { targets, exits } = options.continuation
+    const active = targets.map((_, j) => j).filter((j) => exits.some((exit) => exit.need[j]))
+    input.exits = exits.map((exit, index) => ({ ...exit, index, need: active.map((j) => exit.need[j]) }))
+    input.targets = active.map((j) => {
+      const thresholds = [...new Set(exits.map((exit) => exit.need[j]).filter(Boolean))]
+      const names = targets[j].names
+      const sum = names.length > 1 && exits.some((e) => e.need[j] && e.need.filter(Boolean).length < 3)
+      return { names, thresholds, req: Math.max(...thresholds), sum }
+    })
+  }
+  const done =
+    !input.exits &&
+    input.targets.every(({ names, sum, req }) => {
+      const tiers = input.slots.filter((s) => names.includes(s.name)).map((s) => s.tier)
+      return sum ? tiers.reduce((v, x) => v + x, 0) >= req : tiers.some((x) => x >= req)
+    })
   if (done) {
     return {
-      cost: '0/0-0', action: '', text: '0/0-0|', preUnlock: [], keyLockSlots: [],
-      stoneOnlyAction: '', stoneOnlyPreUnlock: [],
+      cost: '0/0-0',
+      action: '',
+      text: '0/0-0|',
+      preUnlock: [],
+      keyLockSlots: [],
+      stoneOnlyAction: '',
+      stoneOnlyPreUnlock: [],
       expected: { stoneOnly: 0, withKeysStone: 0, withKeysKeys: 0 },
-      iterations: { stoneOnly: 0, withKeys: 0 }, stateCount: 1, approx: false,
+      iterations: { stoneOnly: 0, withKeys: 0 },
+      stateCount: 1,
+      approx: false,
     }
   }
   const globalRules = options.ruleVersion === 'global'
   // 4300 种三栏组合最多 30100 个含锁状态。普通独立目标只需第 0 级。
   // 超限只在大型合并组中发生，逐级减小分档数并在结果上标明近似。
   let model
-  for (let level = 0; level <= 3 && !model; level++) model = buildShapes(input, globalRules, level)
+  for (let level = 0; level <= 3 && !model; level++) {
+    model = buildShapes(input, globalRules, level, options)
+    if (model === false) return null
+  }
+  if (!model && options.continuation) return null
   if (!model) throw Error('合并目标组合超出计算规模。')
   const probability = buildBlocks(model, globalRules)
   const stone = optimize(model, probability, input, options, null)
   const key = options.p === 1 ? stone : optimize(model, probability, input, options, stone.V)
-  const preview = options.preview !== false
-  const stonePlan = describe(stone, input, model, probability, preview)
-  const keyPlan = key === stone ? stonePlan : describe(key, input, model, probability, preview)
-  const digits = options.digits ?? 6
-  const cost = fmt(stone.stone, digits) + '/' + fmt(key.stone, digits) + '-' + fmt(key.keys, digits)
-  return {
-    cost,
-    action: keyPlan.action,
-    text: cost + '|' + keyPlan.action,
-    preUnlock: keyPlan.unlock,
-    keyLockSlots: keyPlan.newLocks,
-    stoneOnlyAction: stonePlan.action,
-    stoneOnlyPreUnlock: stonePlan.unlock,
-    expected: { stoneOnly: stone.stone, withKeysStone: key.stone, withKeysKeys: key.keys },
-    iterations: { stoneOnly: stone.iterations, withKeys: key === stone ? 0 : key.iterations },
-    stateCount: model.shapes.reduce((n, s) => n + masks[s.occ].length, 0),
-    approx: model.level > 0,
-    preview: keyPlan.preview,
-    stonePreview: stonePlan.preview,
+  const stateCount = model.shapes.reduce((n, s) => n + masks[s.occ].length, 0)
+  function result(parsed, start) {
+    const preview = options.preview !== false
+    const context = { ...model, start }
+    const stonePlan = describe(stone, parsed, context, probability, preview)
+    const keyPlan = key === stone ? stonePlan : describe(key, parsed, context, probability, preview)
+    const digits = options.digits ?? 6
+    const root = start * 7 + parsed.lock
+    const cost = fmt(stone.V[root], digits) + '/' + fmt(key.V[root], digits) + '-' + fmt(key.K[root], digits)
+    return {
+      cost,
+      action: keyPlan.action,
+      text: cost + '|' + keyPlan.action,
+      preUnlock: keyPlan.unlock,
+      keyLockSlots: keyPlan.newLocks,
+      stoneOnlyAction: stonePlan.action,
+      stoneOnlyPreUnlock: stonePlan.unlock,
+      expected: { stoneOnly: stone.V[root], withKeysStone: key.V[root], withKeysKeys: key.K[root] },
+      iterations: { stoneOnly: stone.iterations, withKeys: key === stone ? 0 : key.iterations },
+      stateCount,
+      approx: model.level > 0,
+      preview: keyPlan.preview,
+      stonePreview: stonePlan.preview,
+      stoneExit: model.shapes[start].exitStone?.index,
+      keyExit: model.shapes[start].exitKey?.index,
+    }
   }
+  // 同一子目标的其他初始装备共用价值表，只取所需的几行，随后释放整张图。
+  if (options.batch && !input.exits && !model.level) {
+    for (const other of options.batch) {
+      if (other === current) continue
+      const parsed = parse(other, target, options.sumMembers === true)
+      const ids = parsed.slots.map((slot) => {
+        if (!slot.tier) return 0
+        const g = model.groups.find((group) => group.names.includes(slot.name))
+        return g.classes.find((c) => c.low <= slot.tier && slot.tier <= c.high).id
+      })
+      const index = model.shapes.findIndex((s) => s.a.every((x, i) => x === ids[i]))
+      if (index >= 0) options.onBatch(other, result(parsed, index))
+    }
+  }
+  return result(input, model.start)
 }
 
 module.exports = { solve, forecast, EFFECT }

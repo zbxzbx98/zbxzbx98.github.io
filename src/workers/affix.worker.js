@@ -22,11 +22,13 @@
  */
 
 import solverSource from '../affix_solver.js?raw'
+import allocationSource from '../affix_allocation.js?raw'
 import charSolverSource from '../affix_4gear_solver.js?raw'
 
 // 模块名 -> 源码（构建期内联）
 const SOURCES = {
   'affix_solver.js': solverSource,
+  'affix_allocation.js': allocationSource,
   'affix_4gear_solver.js': charSolverSource,
 }
 

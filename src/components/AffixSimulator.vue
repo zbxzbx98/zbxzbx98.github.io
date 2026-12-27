@@ -24,7 +24,7 @@
         <h3 class="panel-title">目标词条（{{ mode === 'single' ? '单装备' : '四件装备合计' }}）</h3>
         <div class="target-chips">
           <span v-for="t in targets" :key="t.effects.join('')" class="target-chip">
-            {{ targetLabel(t) }} ≥ 阶数{{ t.tier }}
+            {{ targetLabel(t) }} ≥ 阶数{{ t.tier }}<template v-if="t.minGears > 1"> · 至少 {{ t.minGears }} 件</template>
           </span>
         </div>
         <div class="sim-stats">
@@ -148,7 +148,7 @@
         </div>
 
         <h3 class="panel-title custom-target-title">自定义目标词条（{{ mode === 'single' ? '最多3个' : '最多5个，四件合计' }}）</h3>
-        <p class="panel-note">同一行下拉可多选词条并合并为同一目标：抽中其中任意一个（达到阶数）即算该目标达标（如 暴击伤害+暴击率 11阶 = bsbj11）。不同行目标需同时满足；所有词条全局不可重复。</p>
+        <p class="panel-note">{{ mode === 'single' ? '同一行任选一个词条达到指定阶数即可。' : '同一行的词条可累加阶数。同件出现多条只算覆盖一件。' }}每一行的目标都要满足。</p>
         <div class="slot-list">
           <div class="slot-row" v-for="(t, i) in customTargets" :key="i">
             <span class="slot-label">目标{{ i + 1 }}</span>
@@ -163,6 +163,11 @@
                 <el-option v-for="opt in charTierOptions(t.effects)" :key="opt.value" :label="opt.label" :value="opt.value" />
               </template>
             </el-select>
+            <el-select v-if="mode === 'character'" :model-value="t.minGears || 1" @update:model-value="t.minGears = $event"
+              aria-label="最低覆盖件数" style="width: 134px" :disabled="!t.effects?.length">
+              <el-option label="覆盖不限" :value="1" />
+              <el-option v-for="n in [2, 3, 4]" :key="n" :label="'至少 ' + n + ' 件'" :value="n" />
+            </el-select>
             <el-button v-if="customTargets.length > 1" text type="danger" @click="removeCustomTarget(i)">删除</el-button>
           </div>
         </div>
@@ -170,7 +175,7 @@
           <el-button plain :disabled="customTargets.length >= (mode === 'single' ? 3 : 5)" @click="addCustomTarget">+ 添加目标词条</el-button>
         </div>
         <p v-if="mode === 'character'" class="rule-note">
-          角色目标需满足：单词条阶数 ≤ 60；全部词条总阶数 ≤ 180；各词条阶数 ÷15 向上取整后相加 ≤ 12。
+          每行最多 60 阶，合计最多 180 阶。阶数和覆盖件数所需的栏位合计不能超过 12 栏。
         </p>
 
         <div class="compare-actions">
@@ -552,11 +557,11 @@ function generateTargets(maxCount, maxTier) {
   return effects.map(e => build(e, 5 + Math.floor(Math.random() * 26)))
 }
 
-// 角色目标可行性：单词条 1..60、总阶数 ≤180、各词条阶数÷15向上取整之和 ≤12
+// 每个目标占用的栏数还必须满足最低覆盖件数。
 function isCharacterTargetFeasible(list) {
   if (!Array.isArray(list) || list.length > 5) return false
   const sum = list.reduce((s, t) => s + t.tier, 0)
-  const slots = list.reduce((s, t) => s + Math.ceil(t.tier / 15), 0)
+  const slots = list.reduce((s, t) => s + Math.max(t.minGears || 1, Math.ceil(t.tier / 15)), 0)
   return list.every(t => Number.isInteger(t.tier) && t.tier >= 1 && t.tier <= 60) && sum <= 180 && slots <= 12
 }
 
@@ -608,7 +613,7 @@ function targetEffectOptions(list, i) {
 function targetLabel(t) {
   const codes = Array.isArray(t.effects) && t.effects.length ? t.effects : (t.effect ? [t.effect] : [])
   if (!codes.length) return '（未选择）'
-  return codes.map(c => EFFECT_NAMES[c]).join('或')
+  return codes.map(c => EFFECT_NAMES[c]).join(mode.value === 'character' ? '＋' : '或')
 }
 
 function onCustomSlotChange(gear, si) {
@@ -687,7 +692,7 @@ function validateCustom() {
     }
   }
   if (mode.value === 'character' && !isCharacterTargetFeasible(list)) {
-    return '角色目标不满足：单词条 ≤60、总和 ≤180、各词条阶数÷15向上取整之和 ≤12'
+    return '请检查目标阶数和覆盖件数，四件装备最多 12 栏，每栏最高 15 阶。'
   }
   return null
 }
@@ -700,13 +705,15 @@ function goalMetFor(gearList, targetList) {
     return targetList.every(t => slots.some(s => t.effects.includes(s.effect) && s.tier >= t.tier))
   }
   return targetList.every(t => {
-    let sum = 0
+    let sum = 0, covered = 0
     for (const gear of gearList) {
+      const previous = sum
       for (const s of gear.slots) {
         if (t.effects.includes(s.effect)) sum += s.tier
       }
+      if (sum > previous) covered++
     }
-    return sum >= t.tier
+    return sum >= t.tier && covered >= (t.minGears || 1)
   })
 }
 
@@ -1018,6 +1025,8 @@ function ensureWorker() {
 }
 
 function formatProgress(info) {
+  if (info.phase === 'compare') return '正在比较分配方案…'
+  if (info.phase === 'allocation') return '正在计算装备' + info.gear + '洗练后的分配…'
   if (info.phase === 'gear') return `正在求解装备${info.gear}/${info.total}…`
   return JSON.stringify(info)
 }
@@ -1056,7 +1065,7 @@ async function beginGame(gearList, targetList) {
   targets.value = targetList
 
   const current = buildCurrent()
-  const targetStr = targets.value.map(t => t.effects.join('') + t.tier).join(',')
+  const targetStr = targets.value.map(t => t.effects.join('') + t.tier + (t.minGears > 1 ? '@' + t.minGears : '')).join(',')
   expectLoading.value = true
   const { id, promise } = computeExpectation(current, targetStr)
   try {
@@ -1109,7 +1118,7 @@ function startCustomSimulation() {
   const gearList = mode.value === 'single'
     ? [cloneCustomGear(customSingleGear.value)]
     : customCharGears.value.map(cloneCustomGear)
-  const targetList = customTargets.value.filter(t => t.effects && t.effects.length).map(t => ({ effects: [...t.effects], tier: t.tier }))
+  const targetList = customTargets.value.filter(t => t.effects && t.effects.length).map(t => ({ effects: [...t.effects], tier: t.tier, minGears: mode.value === 'character' ? (t.minGears || 1) : 1 }))
   beginGame(gearList, targetList)
 }
 
