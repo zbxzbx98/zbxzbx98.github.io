@@ -598,6 +598,8 @@ import * as THREE from 'three'
 import NET from 'vanta/src/vanta.net'
 import AffixForecast from '../components/AffixForecast.vue'
 import AffixSimulator from '../components/AffixSimulator.vue'
+import { fetchAkaCharacterList } from '../affix_aka.js'
+import { ARK_ORIGIN2 } from '../arcana_api.js'
 import { TIER_VALUES, charTierOptions, setTargetCoverage } from '../affix_tier_ranges.js'
 // 内联 Worker（Blob）：构建产物不再依赖外部 worker / 算法文件，
 // 也避免使用 import.meta（IIFE 构建下不可用），支持双击打开 html 使用
@@ -878,7 +880,7 @@ const STAT_NO_TO_CODE = { 0: 'uy', 1: 'mz', 2: 'dr', 3: 'gj', 4: 'xl', 5: 'xs', 
 const CODE_TO_STAT_NO = { uy: 0, mz: 1, dr: 2, gj: 3, xl: 4, xs: 5, bj: 6, bs: 7, fy: 8 }
 const AKA_SLOT_NAMES = ['头', '衣', '手', '鞋']
 
-const AKA_API_BASE = 'https://pinkuro.top/third/bot/nikke/v1'
+const AKA_API_BASE = ARK_ORIGIN2 + '/third/bot/nikke/v1'
 const AKA_KEY_STORAGE_KEY = 'affix_aka_apikey'
 const AKA_CHARS_CN_KEY = 'affix_aka_chars_cn'
 const AKA_CHARS_INT_KEY = 'affix_aka_chars_int'
@@ -1019,23 +1021,12 @@ async function fetchAkaCharacters(serverType = 0) {
   else akaLoadingCN.value = true
   akaError.value = ''
   try {
-    // serverType 默认 0（国服）；传 1 查外服
-    const query = isInt ? '?serverType=1' : ''
-    const resp = await fetch(AKA_API_BASE + '/getUserStatInfo' + query, {
-      method: 'GET',
-      headers: { 'X-API-KEY': key },
-    })
-    if (resp.status === 403) throw new Error('API Key 无效或已过期（403）')
-    if (!resp.ok) throw new Error('请求失败（HTTP ' + resp.status + '）')
-    const data = await resp.json()
-    if (!data || data.success !== true || !Array.isArray(data.data)) {
-      throw new Error((data && data.message) || '返回数据格式异常')
-    }
-    if (isInt) akaCharactersInt.value = data.data
-    else akaCharactersCN.value = data.data
+    const characters = await fetchAkaCharacterList(key, serverType)
+    if (isInt) akaCharactersInt.value = characters
+    else akaCharactersCN.value = characters
     const cacheKey = isInt ? AKA_CHARS_INT_KEY : AKA_CHARS_CN_KEY
-    try { localStorage.setItem(cacheKey, JSON.stringify(data.data)) } catch (e) { /* 忽略 */ }
-    ElMessage.success('已获取' + (isInt ? '外服' : '国服') + ' ' + data.data.length + ' 个角色')
+    try { localStorage.setItem(cacheKey, JSON.stringify(characters)) } catch (e) { /* 忽略 */ }
+    ElMessage.success('已获取' + (isInt ? '外服' : '国服') + ' ' + characters.length + ' 个角色')
   } catch (e) {
     akaError.value = e.message || '请求失败'
     ElMessage.error(akaError.value)
