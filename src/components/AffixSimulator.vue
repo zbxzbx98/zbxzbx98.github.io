@@ -1001,6 +1001,10 @@ function ensureWorker() {
     const p = pendingReqs.get(msg.id)
     if (!p) return
     pendingReqs.delete(msg.id)
+    if (!pendingReqs.size) {
+      worker.terminate()
+      worker = null
+    }
     if (msg.ok) p.resolve(msg.result)
     else p.reject(new Error(msg.error))
   }
@@ -1030,7 +1034,7 @@ function computeExpectation(current, targetStr) {
       target: targetStr,
       // 期望计算跟随规则版本开关（p 用默认 0.1、角色版用精确策略）；
       // 求解器中 'global' 为新规则、'cn' 为旧规则
-      options: { ruleVersion: isNewRule.value ? 'global' : 'cn' },
+      options: { preview: false, ruleVersion: isNewRule.value ? 'global' : 'cn' },
     })
   })
   return { id, promise }

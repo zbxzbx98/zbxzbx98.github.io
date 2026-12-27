@@ -88,7 +88,7 @@
 
           <div class="panel">
             <h2 class="panel-title">③ 秘钥使用阈值 p</h2>
-            <p class="panel-note">秘钥策略下，仅当本次洗练后有超过 p 的概率到达更优状态时才使用秘钥锁；否则直接用石头洗练。p 越大越节省秘钥。</p>
+            <p class="panel-note">秘钥策略下，按全石头期望衡量，变优概率超过 p 才使用秘钥锁；否则直接用石头洗练。p 越大越节省秘钥。</p>
             <div class="p-row">
               <el-input-number v-model="keyP" :min="0" :max="1" :step="0.01" :precision="2" controls-position="right" style="width: 160px" />
               <span class="p-value-note">当前阈值 {{ keyP }}（0 = 尽可能多用秘钥；1 = 完全不用秘钥）</span>
@@ -101,7 +101,7 @@
               <el-button size="large" plain @click="openSingleCompare">对比变更</el-button>
             </div>
             <div v-if="computing && resultMode === 'single'" class="computing-tip">
-              正在计算最优策略，请稍候…
+              正在计算策略，请稍候…
             </div>
             <el-alert
               v-if="errorMsg && resultMode === 'single'"
@@ -178,7 +178,8 @@
                 <ol class="action-list">
                   <li v-for="(tok, idx) in singleKeyTokens" :key="idx">{{ translateToken(tok, 'single', false) }}</li>
                 </ol>
-                <p class="note">注：秘钥锁为一次性，本次洗练后自动解除；仅在本次洗练有超过阈值 p 的概率到达更优状态时才使用秘钥锁，否则回退用石头锁/直接洗练。解锁免费。</p>
+                <AffixForecast v-if="result.preview" :data="result.preview" />
+                <p class="note">注：秘钥锁为一次性，本次洗练后自动解除；按全石头期望衡量，变优概率超过 p 才使用秘钥锁，否则回退用石头锁/直接洗练。解锁免费。</p>
               </div>
 
               <div class="action-section">
@@ -186,6 +187,7 @@
                 <ol class="action-list">
                   <li v-for="(tok, idx) in singleStoneTokens" :key="idx">{{ translateToken(tok, 'single', true) }}</li>
                 </ol>
+                <AffixForecast v-if="result.stonePreview" :data="result.stonePreview" />
                 <p class="note">注：石头锁为永久锁定，可在后续洗练前免费解除；解锁免费。</p>
               </div>
 
@@ -205,6 +207,7 @@
               </div>
             </template>
 
+            <div class="meta-line" v-if="result.approx">合并组合较多，阶数分组估算，概率和期望供参考。</div>
             <div class="meta-line" v-if="result.stateCount">压缩状态数：{{ result.stateCount }}</div>
 
             <div class="time-section" v-if="expectedDays">
@@ -295,20 +298,20 @@
               校验规则：单个目标（含合并词条）总阶数 ≤ 60；全部目标总阶数 ≤ 180；各目标阶数 ÷15 向上取整后相加 ≤ 12（即四件装备共 12 栏）。
             </div>
             <div class="algorithm-note">
-              算法说明：角色版把总目标分解到四件装备，分别用单装备精确求解器计算，总期望为各装备期望之和，结果接近全局最优但为近似策略，供参考。
+              新版单一词条目标按四件总阶数动态选择下一件装备。合并目标按成员阶数累加。合并、多目标和旧版采用分装备近似计算。
             </div>
           </div>
 
           <div class="panel">
             <h2 class="panel-title">③ 秘钥使用阈值 p</h2>
-            <p class="panel-note">秘钥策略下，仅当本次洗练后有超过 p 的概率到达更优状态时才使用秘钥锁；否则直接用石头洗练。p 越大越节省秘钥。</p>
+            <p class="panel-note">秘钥策略下，按全石头期望衡量，变优概率超过 p 才使用秘钥锁；否则直接用石头洗练。p 越大越节省秘钥。</p>
             <div class="p-row">
               <el-input-number v-model="keyP" :min="0" :max="1" :step="0.01" :precision="2" controls-position="right" style="width: 160px" />
               <span class="p-value-note">当前阈值 {{ keyP }}（0 = 尽可能多用秘钥；1 = 完全不用秘钥）</span>
             </div>
             <div class="p-row" style="margin-top: 10px;">
               <el-checkbox v-model="usePrecise">使用更精确策略计算</el-checkbox>
-              <span class="p-value-note">勾选后会对比两种分配方案取更优（已有高阶词条时更准确，但计算更慢）；取消勾选使用快速近似分配。</span>
+              <span class="p-value-note">分装备计算时，勾选可比较更多分配方案。新版单一词条始终按四件动态计算。</span>
             </div>
           </div>
 
@@ -400,28 +403,35 @@
             <div v-if="isDone" class="done-banner">当前角色已满足目标词条，无需操作（d0）。</div>
             <template v-else>
               <div class="action-section">
-                <h4>允许秘钥时的下一步操作（四件装备）</h4>
+                <h4>{{ adaptive ? '本轮建议 · 两种策略相同' : '允许秘钥时的下一步操作（四件装备）' }}</h4>
+                <p v-if="adaptive" class="dynamic-tip">四件合计达标即可。本轮只洗下方这一件，更新词条后重新计算下一步。</p>
                 <div class="gear-action-list">
                   <div class="gear-action-row" v-for="ga in characterKeyActions" :key="'k' + ga.gear">
                     <span class="gear-action-gear">装备{{ gearNames[ga.gear - 1] }}</span>
-                    <span v-if="ga.done" class="gear-action-done gear-action-body">已满足要求，无需操作</span>
-                    <ol v-else class="action-list gear-action-body">
-                      <li v-for="(tok, idx) in ga.tokens" :key="idx">{{ translateToken(tok, 'character') }}</li>
-                    </ol>
+                    <span v-if="ga.done" class="gear-action-done gear-action-body">本轮无需操作</span>
+                    <div v-else class="gear-action-body">
+                      <ol class="action-list">
+                        <li v-for="(tok, idx) in ga.tokens" :key="idx">{{ translateToken(tok, 'character') }}</li>
+                      </ol>
+                      <AffixForecast v-if="ga.preview" :data="ga.preview" :local="result.approx" :adaptive="adaptive" />
+                    </div>
                   </div>
                 </div>
-                <p class="note">注：四件装备的洗练互不影响，可任意顺序进行；允许秘钥策略中的秘钥锁为一次性，本次洗练后自动解除；仅在本次洗练有超过阈值 p 的概率到达更优状态时才使用秘钥锁，否则回退用石头锁/直接洗练。</p>
+                <p v-if="!adaptive" class="note">允许秘钥策略中的秘钥锁为一次性，本次洗练后自动解除；按全石头期望衡量，变优概率超过 p 才使用秘钥锁，否则回退用石头锁/直接洗练。</p>
               </div>
 
-              <div class="action-section">
+              <div v-if="!adaptive" class="action-section">
                 <h4>全石头策略的下一步操作（四件装备）</h4>
                 <div class="gear-action-list">
                   <div class="gear-action-row" v-for="ga in characterStoneActions" :key="'s' + ga.gear">
                     <span class="gear-action-gear">装备{{ gearNames[ga.gear - 1] }}</span>
-                    <span v-if="ga.done" class="gear-action-done gear-action-body">已满足要求，无需操作</span>
-                    <ol v-else class="action-list gear-action-body">
-                      <li v-for="(tok, idx) in ga.tokens" :key="idx">{{ translateToken(tok, 'character', true) }}</li>
-                    </ol>
+                    <span v-if="ga.done" class="gear-action-done gear-action-body">本轮无需操作</span>
+                    <div v-else class="gear-action-body">
+                      <ol class="action-list">
+                        <li v-for="(tok, idx) in ga.tokens" :key="idx">{{ translateToken(tok, 'character', true) }}</li>
+                      </ol>
+                      <AffixForecast v-if="ga.preview" :data="ga.preview" :local="result.approx" :adaptive="adaptive" />
+                    </div>
                   </div>
                 </div>
                 <p class="note">注：石头锁为永久锁定，可在后续洗练前免费解除；解锁免费。</p>
@@ -443,12 +453,12 @@
               </div>
             </template>
 
-            <div class="meta-line" v-if="result.approx">本结果由分装备近似分解求得（总期望 = 各装备期望之和）。</div>
+            <div class="meta-line" v-if="result.approx">分装备估算，概率仅对应各件子目标。洗出额外阶数后可重新计算。<span v-if="result.groupedTiers">合并组合较多，部分阶数已分组估算。</span></div>
             <div class="gear-detail" v-if="result.detail && result.detail.length">
               <h4>各装备子目标与期望</h4>
               <div class="gear-detail-row" v-for="d in result.detail" :key="d.gear">
                 <span class="detail-gear">装备{{ gearNames[d.gear - 1] }}：</span>
-                <span class="detail-sub">{{ d.subTargets ? '子目标 ' + translateCodes(d.subTargets) : '无需洗练' }}</span>
+                <span class="detail-sub">{{ d.subTargets ? '子目标 ' + translateCodes(d.subTargets).replaceAll('或', '＋') : '无需洗练' }}</span>
                 <span class="detail-cost">期望 {{ d.cost }}</span>
               </div>
             </div>
@@ -566,10 +576,11 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, shallowRef, computed, onMounted, onUnmounted, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import * as THREE from 'three'
 import NET from 'vanta/src/vanta.net'
+import AffixForecast from '../components/AffixForecast.vue'
 import AffixSimulator from '../components/AffixSimulator.vue'
 import { CHAR_TIER_RANGES } from '../affix_tier_ranges.js'
 // 内联 Worker（Blob）：构建产物不再依赖外部 worker / 算法文件，
@@ -719,7 +730,8 @@ const computing = ref(false)
 const resultMode = ref('')
 const progressText = ref('')
 const elapsed = ref(0)
-const result = ref(null)
+const result = shallowRef(null)
+const adaptive = computed(() => result.value?.graph?.mode === 'adaptive')
 const errorMsg = ref('')
 
 // 对比变更
@@ -1180,6 +1192,15 @@ function validateTargets(targets, max, maxTier) {
 
 /* ==================== 计算 ==================== */
 
+// 无后续请求时释放整个计算堆，避免连续计算在手机端积累内存。
+function releaseWorker() {
+  if (!worker) return
+  worker.terminate()
+  worker = null
+  for (const pending of pendingCompare.values()) pending.reject(new Error('计算已中止'))
+  pendingCompare.clear()
+}
+
 function ensureWorker() {
   if (worker) return worker
   worker = new AffixWorker()
@@ -1188,8 +1209,7 @@ function ensureWorker() {
     stopElapsed()
     computing.value = false
     errorMsg.value = '计算进程异常：' + (e.message || (e.filename ? e.filename + ':' + (e.lineno || 0) : '未知错误'))
-    worker.terminate()
-    worker = null
+    releaseWorker()
   }
   return worker
 }
@@ -1208,6 +1228,7 @@ function handleWorkerMessage(e) {
       return
     }
     pendingCompare.delete(msg.id)
+    if (!computing.value && !pendingCompare.size) releaseWorker()
     if (msg.ok) cmp.resolve(msg.result)
     else cmp.reject(new Error(msg.error))
     return
@@ -1222,6 +1243,7 @@ function handleWorkerMessage(e) {
 
   stopElapsed()
   computing.value = false
+  if (!pendingCompare.size) releaseWorker()
   if (msg.ok) {
     result.value = { ...msg.result, mode: resultMode.value }
     errorMsg.value = ''
@@ -1235,7 +1257,7 @@ function formatProgress(info) {
   const phase = info.phase || ''
   const mode = phase.includes('key') ? '允许秘钥' : '全石头'
   if (phase === 'compare') {
-    return '正在对比两种分配方案，请稍候…'
+    return '正在对比分配方案，请稍候…'
   }
   if (phase.startsWith('gear')) {
     return `正在求解装备${info.gear ?? '?'}/${info.total ?? 4}…`
@@ -1315,20 +1337,17 @@ function cancelCompute() {
   stopElapsed()
   computing.value = false
   progressText.value = ''
-  if (worker) {
-    worker.terminate()
-    worker = null
-  }
+  releaseWorker()
 }
 
 /* ==================== 对比变更 ==================== */
 
 function singleSig() {
-  return singleCurrentPreview.value + '||' + singleTargetPreview.value
+  return [singleCurrentPreview.value, singleTargetPreview.value, solverRuleVersion.value, keyP.value].join('||')
 }
 
 function charSig() {
-  return characterCurrentLines.value.join('/') + '||' + characterTargetPreview.value
+  return [characterCurrentLines.value.join('/'), characterTargetPreview.value, solverRuleVersion.value, keyP.value, usePrecise.value].join('||')
 }
 
 function openSingleCompare() {
@@ -1366,7 +1385,7 @@ function runCompare(type, current, target) {
       type,
       current,
       target,
-      options: { p: keyP.value, usePrecise: usePrecise.value, ruleVersion: solverRuleVersion.value },
+      options: { preview: false, p: keyP.value, usePrecise: usePrecise.value, ruleVersion: solverRuleVersion.value },
     })
   })
 }
@@ -1500,6 +1519,13 @@ function diffClass(x) {
 
 /* ==================== 结果展示 ==================== */
 
+// 操作概率对应计算时的装备和规则，切换输入后不展示旧建议。
+watch([singleSig, charSig], ([single, character]) => {
+  const changed = mode => mode === 'single' ? single !== lastSingleSig : character !== lastCharSig
+  if (result.value && changed(result.value.mode)) result.value = null
+  if (computing.value && changed(resultMode.value)) cancelCompute()
+})
+
 const isDone = computed(() => {
   if (!result.value) return false
   return !result.value.action || result.value.action === 'd0'
@@ -1605,7 +1631,7 @@ function characterGearActionRows(tokensKey, actionKey) {
       const tokens = (ga[tokensKey] && ga[tokensKey].length) ? ga[tokensKey] : ['d0']
       // 该装备本策略下无需操作（子策略返回 d0）
       const done = tokens.length === 1 && tokens[0] === 'd0'
-      return { gear: ga.gear, done, tokens }
+      return { gear: ga.gear, done, tokens, preview: tokensKey === 'keyTokens' ? ga.preview : ga.stonePreview }
     })
   }
   // 兼容旧结果（只有单件首步）
@@ -1677,10 +1703,7 @@ onMounted(() => {
 onUnmounted(() => {
   if (vantaEffect) vantaEffect.destroy()
   stopElapsed()
-  if (worker) {
-    worker.terminate()
-    worker = null
-  }
+  releaseWorker()
 })
 </script>
 
@@ -2085,6 +2108,17 @@ code {
 }
 
 /* 角色版：四件装备各自的下一步动作 */
+.dynamic-tip {
+  margin: 8px 0;
+  font-size: 14px;
+  color: #235697;
+  line-height: 1.65;
+}
+@media (max-width: 540px) {
+  .gear-action-list .gear-action-row { display: block; }
+  .gear-action-gear { display: block; }
+}
+
 .gear-action-list {
   display: flex;
   flex-direction: column;
