@@ -286,14 +286,14 @@
                   <el-option v-for="e in availableEffects(characterTargets, i)" :key="e.code" :label="e.name" :value="e.code" />
                 </el-select>
                 <el-select v-model="t.tier" style="width: 230px" :disabled="!t.effects || !t.effects.length" placeholder="选择总阶数">
-                  <el-option v-for="opt in charTierOptions(t.effects)" :key="opt.value" :label="opt.label" :value="opt.value" />
+                  <el-option v-for="opt in charTierOptions(t.effects, t.minGears)" :key="opt.value" :disabled="opt.disabled" :label="opt.label" :value="opt.value" />
                 </el-select>
-                <el-select :model-value="t.minGears || 1" @update:model-value="t.minGears = $event"
+                <el-select :model-value="t.minGears || 1" @update:model-value="setTargetCoverage(t, $event)"
                   aria-label="最低覆盖件数" style="width: 134px" :disabled="!t.effects?.length">
                   <el-option label="覆盖不限" :value="1" />
                   <el-option v-for="n in [2, 3, 4]" :key="n" :label="'至少 ' + n + ' 件'" :value="n" />
                 </el-select>
-                <span v-if="t.effects?.length" class="coverage" :class="{ missing: coveredGears(t) < (t.minGears || 1) }">已覆盖 {{ coveredGears(t) }} 件</span>
+                <span v-if="t.effects?.length" class="coverage" :class="{ missing: coveredGears(t) < (t.minGears || 1) }">已覆盖 {{ coveredGears(t) }} 件<template v-if="t.minGears > 1"> · 总阶数最低 {{ t.minGears }} 阶</template></span>
                 <el-button v-if="characterTargets.length > 1" text type="danger" @click="removeTarget(characterTargets, i)">删除</el-button>
               </div>
             </div>
@@ -301,7 +301,7 @@
               <el-button color="#1fa2ff" plain :disabled="characterTargets.length >= 5" @click="addTarget(characterTargets, 5, 44)">+ 添加目标词条</el-button>
             </div>
             <div class="rule-note">
-              选「攻击力 · 阶数4 · 至少 4 件」，每件就都需要攻击力。每行最多 60 阶，合计最多 180 阶，四件共 12 栏。
+              每件至少贡献 1 阶。选择「至少 4 件」时，低于 4 阶的目标会自动调到 4 阶。每行最多 60 阶，合计最多 180 阶，四件共 12 栏。
             </div>
             <div class="algorithm-note">
               单一词条按四件状态精确求解。多目标和合并词条会比较不同分配，估算洗出额外阶数后能省下的资源。
@@ -461,11 +461,21 @@
 
             <div class="meta-line" v-if="result.approx">多目标与合并目标为近似估算。已比较 {{ result.graph.plans }} 个初始方案，评估 {{ result.graph.branches }} 个后续分配。<span v-if="result.groupedTiers">合并组合较多，部分阶数已分组估算。</span></div>
             <div class="gear-detail" v-if="result.detail && result.detail.length">
-              <h4>初始参考分配 · 随洗练结果调整</h4>
+              <h4>初始参考分配与单件期望</h4>
+              <p class="detail-note">下列消耗按每件的初始目标估算。洗出额外阶数后会重新分配，单件之和可能与上方动态总期望不同。</p>
               <div class="gear-detail-row" v-for="d in result.detail" :key="d.gear">
-                <span class="detail-gear">装备{{ gearNames[d.gear - 1] }}：</span>
-                <span class="detail-sub">{{ d.subTargets ? '全石头 ' + translateCodes(d.subTargets).replaceAll('或', '＋') : '全石头 无要求' }}</span>
-                <span class="detail-cost">{{ d.keyTargets === d.subTargets ? '秘钥同上' : '秘钥 ' + (translateCodes(d.keyTargets).replaceAll('或', '＋') || '无要求') }}</span>
+                <span class="detail-gear">装备{{ gearNames[d.gear - 1] }}</span>
+                <div class="detail-sub">
+                  <template v-if="d.subTargets === d.keyTargets">{{ gearTargetLabel(d.subTargets) }}</template>
+                  <template v-else>
+                    <div>全石头 · {{ gearTargetLabel(d.subTargets) }}</div>
+                    <div>允许秘钥 · {{ gearTargetLabel(d.keyTargets) }}</div>
+                  </template>
+                </div>
+                <div class="detail-cost">
+                  <div>全石头 <b>{{ fmtNum(d.expected.stoneOnly) }} 石</b></div>
+                  <div>允许秘钥 <b>{{ fmtNum(d.expected.withKeysStone) }} 石 + {{ fmtNum(d.expected.withKeysKeys) }} 秘钥</b></div>
+                </div>
               </div>
             </div>
             <div class="meta-line" v-if="result.graph?.stoneOnlyStates">
@@ -588,7 +598,7 @@ import * as THREE from 'three'
 import NET from 'vanta/src/vanta.net'
 import AffixForecast from '../components/AffixForecast.vue'
 import AffixSimulator from '../components/AffixSimulator.vue'
-import { CHAR_TIER_RANGES } from '../affix_tier_ranges.js'
+import { TIER_VALUES, charTierOptions, setTargetCoverage } from '../affix_tier_ranges.js'
 // 内联 Worker（Blob）：构建产物不再依赖外部 worker / 算法文件，
 // 也避免使用 import.meta（IIFE 构建下不可用），支持双击打开 html 使用
 import AffixWorker from '../workers/affix.worker.js?worker&inline'
@@ -623,6 +633,11 @@ const EFFECT_CN = {
   wd: '空词条',
 }
 
+function gearTargetLabel(targets) {
+  if (!targets) return '无要求'
+  return translateCodes(targets).replaceAll('或', '＋').replace(/(\d+)/g, ' $1 阶').replaceAll(',', '、 ')
+}
+
 function translateCodes(text) {
   if (typeof text !== 'string') return text
   let s = text
@@ -640,19 +655,6 @@ function translateCodes(text) {
     s = s.replace(new RegExp('(?<![a-z0-9])' + code + '(?![a-z0-9])', 'g'), cn)
   }
   return s
-}
-
-// 各效果 1~15 阶对应数值（百分比）
-const TIER_VALUES = {
-  uy: ['9.54%','10.94%','12.34%','13.75%','15.15%','16.55%','17.95%','19.35%','20.75%','22.15%','23.56%','24.96%','26.36%','27.76%','29.16%'],
-  gj: ['4.77%','5.47%','6.18%','6.88%','7.59%','8.29%','9.00%','9.70%','10.40%','11.11%','11.81%','12.52%','13.22%','13.93%','14.63%'],
-  bs: ['6.64%','7.62%','8.60%','9.58%','10.56%','11.54%','12.52%','13.50%','14.48%','15.46%','16.44%','17.42%','18.40%','19.38%','20.36%'],
-  fy: ['4.77%','5.47%','6.18%','6.88%','7.59%','8.29%','9.00%','9.70%','10.40%','11.11%','11.81%','12.52%','13.22%','13.93%','14.63%'],
-  xl: ['4.77%','5.47%','6.18%','6.88%','7.59%','8.29%','9.00%','9.70%','10.40%','11.11%','11.81%','12.52%','13.22%','13.93%','14.63%'],
-  xs: ['1.98%','2.28%','2.57%','2.86%','3.16%','3.45%','3.75%','4.04%','4.33%','4.63%','4.92%','5.21%','5.51%','5.80%','6.09%'],
-  bj: ['2.30%','2.64%','2.98%','3.32%','3.66%','4.00%','4.35%','4.69%','5.03%','5.37%','5.71%','6.05%','6.39%','6.73%','7.07%'],
-  mz: ['4.77%','5.47%','6.18%','6.88%','7.59%','8.29%','9.00%','9.70%','10.40%','11.11%','11.81%','12.52%','13.22%','13.93%','14.63%'],
-  dr: ['27.84%','31.95%','36.06%','40.17%','44.28%','48.39%','52.50%','56.60%','60.71%','64.82%','68.93%','73.04%','77.15%','81.26%','85.37%'],
 }
 
 const gearNames = ['一', '二', '三', '四']
@@ -777,19 +779,6 @@ function tierOptions(effect) {
     value: idx + 1,
     label: merged ? `阶数${idx + 1}` : `阶数${idx + 1}（${v}）`,
   }))
-}
-
-// 角色目标总阶数选项（1~60）：仅单选一个词条时显示数值范围，
-// 如 阶数15（29.16%~53.58%）；多选合并时只显示阶数
-function charTierOptions(effects) {
-  const codes = Array.isArray(effects) ? effects : (effects ? [effects] : [])
-  const single = codes.length === 1 ? codes[0] : null
-  const ranges = single ? (CHAR_TIER_RANGES[single] || null) : null
-  return Array.from({ length: 60 }, (_, i) => {
-    const n = i + 1
-    const range = ranges ? ranges[i] : null
-    return { value: n, label: range ? `阶数${n}（${range}）` : `阶数${n}` }
-  })
 }
 
 // 其他目标行已选用的词条不可再选（全局不允许重复）
@@ -1817,7 +1806,7 @@ h1 {
   flex-wrap: wrap;
 }
 
-.coverage { font-size: 12px; color: #318160; }
+.coverage { font-size: 12px; color: #2857be; }
 .coverage.missing { color: #b66318; }
 .slot-label {
   min-width: 52px;
@@ -2279,12 +2268,20 @@ code {
   color: #333;
 }
 
+.detail-note {
+  margin: 0;
+  color: #65758c;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
 .gear-detail-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: baseline;
-  gap: 10px;
-  flex-wrap: wrap;
-  padding: 4px 0;
+  gap: 4px 10px;
+  line-height: 1.65;
+  padding: 9px 0;
   border-bottom: 1px dashed #e3ecf7;
 }
 
@@ -2300,12 +2297,26 @@ code {
 
 .detail-sub {
   color: #333;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
 }
 
 .detail-cost {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: #526784;
+}
+
+.detail-cost div {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  column-gap: 12px;
+}
+
+.detail-cost b {
   margin-left: auto;
-  color: #1fa2ff;
-  font-weight: bold;
+  color: #2857be;
 }
 
 .footer-section {
@@ -2417,8 +2428,13 @@ code {
     grid-template-columns: 1fr;
   }
 
+  .gear-detail-row {
+    grid-template-columns: auto minmax(0, 1fr);
+    font-size: 14px;
+  }
+
   .detail-cost {
-    margin-left: 0;
+    grid-column: 1 / -1;
   }
 
   .slot-row {

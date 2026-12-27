@@ -245,3 +245,45 @@ test('校验无效栏位和重复目标', () => {
   assert.throws(() => solveCharacter(four(fresh), 'gjgj40', globalRules))
   assert.throws(() => solve('1uy1,1gj1,1dr1', 'gj10', globalRules))
 })
+
+test('覆盖件数决定最低阶数和可选的属性范围，减少件数保留更高的目标', () => {
+  const { charTierOptions, setTargetCoverage } = require('../src/affix_tier_ranges.js')
+  const target = { effects: ['gj'], tier: 3 }
+  setTargetCoverage(target, 4)
+  assert.equal(target.tier, 4)
+  const options = charTierOptions(target.effects, target.minGears)
+  assert.ok(options.slice(0, 3).every((opt) => opt.disabled))
+  assert.equal(options[3].disabled, false)
+  assert.equal(options[3].label, '阶数4（19.08%）')
+  assert.equal(charTierOptions(['bs', 'bj'], 4)[3].label, '阶数4')
+  setTargetCoverage(target, 1)
+  assert.equal(target.tier, 4)
+  assert.equal(charTierOptions(target.effects, target.minGears)[3].label, '阶数4（6.88%~19.08%）')
+  target.tier = 44
+  setTargetCoverage(target, 4)
+  assert.equal(target.tier, 44)
+  const old = solveCharacter(four(fresh), 'gj3@4,uy1@4', globalRules)
+  assert.deepEqual(
+    old.coverage.map((t) => t.req),
+    [4, 4],
+  )
+  near(old.expected.stoneOnly, solveCharacter(four(fresh), 'gj4@4,uy4@4', globalRules).expected.stoneOnly)
+})
+
+test('初始单件期望分别取两种策略的分配，已满足或无目标的装备消耗为零', () => {
+  const gear = ['0gj5,0uy4,0wd0', '0gj1,0uy11,1dr1', fresh, fresh]
+  const options = { ...globalRules, usePrecise: false, p: 0, preview: false }
+  const result = solveCharacter(gear.join('/'), 'gj7,uy10', options)
+  const d = result.detail[1]
+  assert.notEqual(d.subTargets, d.keyTargets)
+  const stone = solve(gear[1], d.subTargets, options).expected
+  const key = solve(gear[1], d.keyTargets, options).expected
+  near(d.expected.stoneOnly, stone.stoneOnly)
+  near(d.expected.withKeysStone, key.withKeysStone)
+  near(d.expected.withKeysKeys, key.withKeysKeys)
+  assert.ok(d.expected.withKeysKeys > 0)
+  for (const i of [0, 2, 3]) {
+    assert.equal(result.detail[i].cost, '0/0-0')
+    assert.deepEqual(result.detail[i].expected, { stoneOnly: 0, withKeysStone: 0, withKeysKeys: 0 })
+  }
+})

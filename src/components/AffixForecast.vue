@@ -82,16 +82,16 @@ summary span { display: inline-block; margin-right: 10px; }
 summary b, .link { color: #2857be; }
 .forecast-body { padding: 10px 12px; border-radius: 8px; border: 1px solid #dae6f8; background: #fff; }
 .best, .hint { margin: 0 0 10px; }
-.best { color: #087360; font-weight: 600; }
+.best { color: #3553ff; font-weight: 600; }
 .hint, .advice { color: #65758c; font-size: 12px; }
 .state, .advice, .controls, .pager { display: flex; gap: 6px; justify-content: space-between; align-items: center; flex-wrap: wrap; }
 .controls { justify-content: flex-start; }
 .controls span { margin-left: auto; }
 .outcome { margin-top: 12px; }
 .state strong { overflow-wrap: anywhere; font-weight: 500; }
-.accept { color: #087360; }
+.accept { color: #3553ff; font-weight: 600; }
 .track { height: 3px; margin-top: 4px; background: #edf3fd; }
-.track div { height: 100%; background: #4a83ef; }
+.track div { height: 100%; background: #1fa2ff; }
 button { padding: 6px 9px; border-radius: 6px; background: #eef4fd; color: #2452a7; border: 0; min-height: 32px; cursor: pointer; }
 button[aria-pressed=true] { color: white; background: #315ec6; }
 button:disabled { opacity: .45; cursor: default; }

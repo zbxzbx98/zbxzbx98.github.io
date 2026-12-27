@@ -185,11 +185,13 @@ function allocate({ gearTexts, cur, targets, candidates, solveGear, options }) {
     solves = 0
   const price = (n) => 0.025 + (n / 1200) ** 2
   const cacheId = (gear, token) => gear + '|' + token
+  function cachedCost(g, row) {
+    return met(cur[g], row) ? zero : cache.get(cacheId(gearTexts[g], format(row)))
+  }
   function local(g, row, limit, mandatory = false) {
-    if (met(cur[g], row)) return zero
-    const token = format(row),
-      id = cacheId(gearTexts[g], token)
-    if (cache.has(id)) return cache.get(id)
+    const known = cachedCost(g, row)
+    if (known) return known
+    const token = format(row)
     if (!mandatory && (work >= limit || solves >= 48)) return null
     const record = (gear, result) => {
       const { stoneOnly: stone, withKeysStone: keyStone, withKeysKeys: keys } = result.expected
@@ -210,7 +212,7 @@ function allocate({ gearTexts, cur, targets, candidates, solveGear, options }) {
     record(gearTexts[g], result)
     stats.perGearSolves++
     solves++
-    return cache.get(id)
+    return cache.get(cacheId(gearTexts[g], token))
   }
 
   const betterKey = (a, b) =>
@@ -321,9 +323,7 @@ function allocate({ gearTexts, cur, targets, candidates, solveGear, options }) {
         const sig = after.map((i) => rows[i]).join('/')
         if (triedNeeds.has(sig)) return
         triedNeeds.add(sig)
-        const cached = after.every(
-          (i) => met(cur[i], rows[i]) || cache.has(cacheId(gearTexts[i], format(rows[i]))),
-        )
+        const cached = after.every((i) => cachedCost(i, rows[i]))
         alternatives.push({ need, rows, score, cached })
       }
       // 若本件同时出了两条合并成员，可能一次释放多件装备的任务。
@@ -431,7 +431,8 @@ function allocate({ gearTexts, cur, targets, candidates, solveGear, options }) {
   }
   if (!best.all || !keyBest.key) throw Error('分配方案未找到可执行的下一步。')
   const fmt = (x) => Number(x.toFixed(options.digits ?? 6))
-  const cost = fmt(best.stone) + '/' + fmt(keyBest.keyStone) + '-' + fmt(keyBest.keys)
+  const formatCost = (stone, key) => fmt(stone.stone) + '/' + fmt(key.keyStone) + '-' + fmt(key.keys)
+  const cost = formatCost(best, keyBest)
   const action = keyBest.key.tokens.join(',')
   const gearActions = gears.map((g) => {
     const key = keyBest.key.g === g ? keyBest.key : null
@@ -462,12 +463,19 @@ function allocate({ gearTexts, cur, targets, candidates, solveGear, options }) {
       minGears: t.minGears,
       covered: cur.filter((row) => row[j] > 0).length,
     })),
-    // 初始分配只作说明。实际洗出其他可用组合时，允许切换出口。
-    detail: gears.map((g) => ({
-      gear: g + 1,
-      subTargets: format(best.rows[g]),
-      keyTargets: format(keyBest.rows[g]),
-    })),
+    // 两种策略可能选中不同的初始分配。只取已算过的单件费用，已达标的为零。
+    // 这些是固定子目标的期望，动态换件后的总期望不能按此直接相加。
+    detail: gears.map((g) => {
+      const stone = cachedCost(g, best.rows[g])
+      const key = cachedCost(g, keyBest.rows[g])
+      return {
+        gear: g + 1,
+        subTargets: format(best.rows[g]),
+        keyTargets: format(keyBest.rows[g]),
+        cost: formatCost(stone, key),
+        expected: { stoneOnly: stone.stone, withKeysStone: key.keyStone, withKeysKeys: key.keys },
+      }
+    }),
   }
 }
 module.exports = { allocate }

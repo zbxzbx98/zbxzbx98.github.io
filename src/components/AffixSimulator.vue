@@ -160,10 +160,10 @@
                 <el-option v-for="opt in tierOptions(t.effects)" :key="opt.value" :label="opt.label" :value="opt.value" />
               </template>
               <template v-else>
-                <el-option v-for="opt in charTierOptions(t.effects)" :key="opt.value" :label="opt.label" :value="opt.value" />
+                <el-option v-for="opt in charTierOptions(t.effects, t.minGears)" :key="opt.value" :disabled="opt.disabled" :label="opt.label" :value="opt.value" />
               </template>
             </el-select>
-            <el-select v-if="mode === 'character'" :model-value="t.minGears || 1" @update:model-value="t.minGears = $event"
+            <el-select v-if="mode === 'character'" :model-value="t.minGears || 1" @update:model-value="setTargetCoverage(t, $event)"
               aria-label="最低覆盖件数" style="width: 134px" :disabled="!t.effects?.length">
               <el-option label="覆盖不限" :value="1" />
               <el-option v-for="n in [2, 3, 4]" :key="n" :label="'至少 ' + n + ' 件'" :value="n" />
@@ -175,7 +175,7 @@
           <el-button plain :disabled="customTargets.length >= (mode === 'single' ? 3 : 5)" @click="addCustomTarget">+ 添加目标词条</el-button>
         </div>
         <p v-if="mode === 'character'" class="rule-note">
-          每行最多 60 阶，合计最多 180 阶。阶数和覆盖件数所需的栏位合计不能超过 12 栏。
+          每件至少贡献 1 阶，选择覆盖件数时会自动补足最低总阶数。每行最多 60 阶，四件共 12 栏，合计最多 180 阶。
         </p>
 
         <div class="compare-actions">
@@ -292,7 +292,7 @@
 
 <script setup>
 import { ref, computed, onUnmounted, watch } from 'vue'
-import { CHAR_TIER_RANGES } from '../affix_tier_ranges.js'
+import { TIER_VALUES, charTierOptions, setTargetCoverage } from '../affix_tier_ranges.js'
 // 内联 Worker（Blob）：不依赖外部 worker / 算法文件，也不使用 import.meta
 import AffixWorker from '../workers/affix.worker.js?worker&inline'
 
@@ -337,19 +337,6 @@ const EFFECT_NAMES = {
   bj: '暴击率',
   mz: '命中率',
   dr: '最大装弹数',
-}
-
-// 各效果 1~15 阶对应数值（百分比）
-const TIER_VALUES = {
-  uy: ['9.54%','10.94%','12.34%','13.75%','15.15%','16.55%','17.95%','19.35%','20.75%','22.15%','23.56%','24.96%','26.36%','27.76%','29.16%'],
-  gj: ['4.77%','5.47%','6.18%','6.88%','7.59%','8.29%','9.00%','9.70%','10.40%','11.11%','11.81%','12.52%','13.22%','13.93%','14.63%'],
-  bs: ['6.64%','7.62%','8.60%','9.58%','10.56%','11.54%','12.52%','13.50%','14.48%','15.46%','16.44%','17.42%','18.40%','19.38%','20.36%'],
-  fy: ['4.77%','5.47%','6.18%','6.88%','7.59%','8.29%','9.00%','9.70%','10.40%','11.11%','11.81%','12.52%','13.22%','13.93%','14.63%'],
-  xl: ['4.77%','5.47%','6.18%','6.88%','7.59%','8.29%','9.00%','9.70%','10.40%','11.11%','11.81%','12.52%','13.22%','13.93%','14.63%'],
-  xs: ['1.98%','2.28%','2.57%','2.86%','3.16%','3.45%','3.75%','4.04%','4.33%','4.63%','4.92%','5.21%','5.51%','5.80%','6.09%'],
-  bj: ['2.30%','2.64%','2.98%','3.32%','3.66%','4.00%','4.35%','4.69%','5.03%','5.37%','5.71%','6.05%','6.39%','6.73%','7.07%'],
-  mz: ['4.77%','5.47%','6.18%','6.88%','7.59%','8.29%','9.00%','9.70%','10.40%','11.11%','11.81%','12.52%','13.22%','13.93%','14.63%'],
-  dr: ['27.84%','31.95%','36.06%','40.17%','44.28%','48.39%','52.50%','56.60%','60.71%','64.82%','68.93%','73.04%','77.15%','81.26%','85.37%'],
 }
 
 // 洗练效果抽取权重（10%组与12%组，与算法一致）
@@ -576,18 +563,6 @@ function tierOptions(effect) {
     value: idx + 1,
     label: merged ? `阶数${idx + 1}` : `阶数${idx + 1}（${v}）`,
   }))
-}
-
-// 角色目标总阶数选项（1~60）：仅单选一个词条时显示数值范围，如 阶数15（29.16%~53.58%）
-function charTierOptions(effects) {
-  const codes = Array.isArray(effects) ? effects : (effects ? [effects] : [])
-  const single = codes.length === 1 ? codes[0] : null
-  const ranges = single ? (CHAR_TIER_RANGES[single] || null) : null
-  return Array.from({ length: 60 }, (_, i) => {
-    const n = i + 1
-    const range = ranges ? ranges[i] : null
-    return { value: n, label: range ? `阶数${n}（${range}）` : `阶数${n}` }
-  })
 }
 
 function gearEffectOptions(gear, si) {

@@ -389,3 +389,71 @@ export const CHAR_TIER_RANGES = {
     '341.48%',
   ],
 }
+
+// 各效果 1~15 阶对应数值（百分比）
+export const TIER_VALUES = {
+  uy: ['9.54%','10.94%','12.34%','13.75%','15.15%','16.55%','17.95%','19.35%','20.75%','22.15%','23.56%','24.96%','26.36%','27.76%','29.16%'],
+  gj: ['4.77%','5.47%','6.18%','6.88%','7.59%','8.29%','9.00%','9.70%','10.40%','11.11%','11.81%','12.52%','13.22%','13.93%','14.63%'],
+  bs: ['6.64%','7.62%','8.60%','9.58%','10.56%','11.54%','12.52%','13.50%','14.48%','15.46%','16.44%','17.42%','18.40%','19.38%','20.36%'],
+  fy: ['4.77%','5.47%','6.18%','6.88%','7.59%','8.29%','9.00%','9.70%','10.40%','11.11%','11.81%','12.52%','13.22%','13.93%','14.63%'],
+  xl: ['4.77%','5.47%','6.18%','6.88%','7.59%','8.29%','9.00%','9.70%','10.40%','11.11%','11.81%','12.52%','13.22%','13.93%','14.63%'],
+  xs: ['1.98%','2.28%','2.57%','2.86%','3.16%','3.45%','3.75%','4.04%','4.33%','4.63%','4.92%','5.21%','5.51%','5.80%','6.09%'],
+  bj: ['2.30%','2.64%','2.98%','3.32%','3.66%','4.00%','4.35%','4.69%','5.03%','5.37%','5.71%','6.05%','6.39%','6.73%','7.07%'],
+  mz: ['4.77%','5.47%','6.18%','6.88%','7.59%','8.29%','9.00%','9.70%','10.40%','11.11%','11.81%','12.52%','13.22%','13.93%','14.63%'],
+  dr: ['27.84%','31.95%','36.06%','40.17%','44.28%','48.39%','52.50%','56.60%','60.71%','64.82%','68.93%','73.04%','77.15%','81.26%','85.37%'],
+}
+
+// 每件至少贡献 1 阶。提高最低覆盖时保留更高的目标，降低覆盖时不改原目标。
+export function setTargetCoverage(target, minGears) {
+  target.minGears = minGears
+  target.tier = Math.max(target.tier, minGears)
+}
+
+// 表中的范围允许集中在任意件上。指定覆盖后，按实际可用的件数重新求范围。
+// 百分比用百分之一为单位相加，避免小数误差把同一个值显示成区间。
+function coveredRanges(code, minGears) {
+  const values = TIER_VALUES[code].map(v => Math.round(parseFloat(v) * 100))
+  const low = Array(61).fill(Infinity)
+  const high = Array(61).fill(-Infinity)
+  let prev = [{ min: 0, max: 0 }]
+  for (let count = 1; count <= 4; count++) {
+    const next = []
+    for (let sum = count; sum <= count * 15; sum++) {
+      let min = Infinity, max = -Infinity
+      for (let tier = 1; tier <= 15; tier++) {
+        const rest = prev[sum - tier]
+        if (!rest) continue
+        min = Math.min(min, rest.min + values[tier - 1])
+        max = Math.max(max, rest.max + values[tier - 1])
+      }
+      next[sum] = { min, max }
+      if (count >= minGears) {
+        low[sum] = Math.min(low[sum], min)
+        high[sum] = Math.max(high[sum], max)
+      }
+    }
+    prev = next
+  }
+  const percent = n => (n / 100).toFixed(2) + '%'
+  return low.slice(1).map((min, i) => {
+    if (!Number.isFinite(min)) return ''
+    const max = high[i + 1]
+    return min === max ? percent(min) : percent(min) + '~' + percent(max)
+  })
+}
+
+// 最多 10 种词条类型（含合并）× 4 档覆盖，计算器和模拟器共用。
+const optionCache = new Map()
+export function charTierOptions(effects, minGears = 1) {
+  const code = effects?.length === 1 ? effects[0] : ''
+  const key = code + minGears
+  if (optionCache.has(key)) return optionCache.get(key)
+  const ranges = code && minGears > 1 ? coveredRanges(code, minGears) : CHAR_TIER_RANGES[code]
+  const options = Array.from({ length: 60 }, (_, i) => {
+    const value = i + 1
+    const range = ranges?.[i]
+    return { value, disabled: value < minGears, label: '阶数' + value + (range ? '（' + range + '）' : '') }
+  })
+  optionCache.set(key, options)
+  return options
+}

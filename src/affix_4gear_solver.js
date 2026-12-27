@@ -125,16 +125,19 @@ function solveCharacter(currentStr, targetStr, options = {}) {
     if (!mm) throw new Error('非法目标词条: ' + tok);
 
     const names = mm[1].match(/uy|gj|bs|fy|xl|xs|bj|mz|dr/g);
-    const req = Number(mm[2]);
+    const tier = Number(mm[2]);
     // gj4@4 表示总阶数至少 4，且在四件不同装备上各有贡献。
     const minGears = Number(mm[3] ?? options.minGears?.[targets.length] ?? 1);
     if (!Number.isInteger(minGears) || minGears < 1 || minGears > 4) {
       throw new Error('覆盖件数必须为 1..4');
     }
 
-    if (!Number.isInteger(req) || req < 1 || req > 60) {
+    if (!Number.isInteger(tier) || tier < 1 || tier > 60) {
       throw new Error(`目标 ${names.join('')} 的角色总阶数必须为 1..60`);
     }
+
+    // 兼容旧存档中阶数低于覆盖件数的目标。
+    const req = Math.max(tier, minGears);
 
     // 所有词条不允许重复（含合并目标内部的成员）
     const dup = names.find((n, i) => seenEffect.has(n) || names.indexOf(n) !== i);
