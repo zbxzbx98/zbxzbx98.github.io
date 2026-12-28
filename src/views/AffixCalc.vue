@@ -33,6 +33,7 @@
             <h3 class="panel-title">存档/读取</h3>
             <div class="save-row">
               <el-button color="#1fa2ff" @click="openAkaDialog">读取阿卡数据</el-button>
+              <el-button plain class="case-import" :disabled="computing || compareLoading" @click="importCase">导入排查码</el-button>
               <!-- <el-button plain :disabled="!akaSaveEnabled" :loading="akaSaving" @click="confirmSaveToAka">保存到阿卡</el-button> -->
             </div>
             <p class="note">「读取阿卡数据」从阿卡拉取角色装备并加载到当前装备</p><!-- ；「保存到阿卡」将当前装备写回阿卡（需先读取角色，目标词条不参与）。 -->
@@ -114,6 +115,10 @@
             <div class="preview-line">
               <span class="preview-label">当前状态：</span><code>{{ singleCurrentPreview }}</code><br />
               <span class="preview-label">目标词条：</span><code>{{ singleTargetPreview || '（未选择）' }}</code>
+              <div class="case-actions">
+                <el-button size="small" type="primary" plain @click="copyCase('single')">复制排查码</el-button>
+                <span>{{ result?.mode === 'single' ? '含下一步建议' : '仅含当前输入' }}</span>
+              </div>
             </div>
           </div>
 
@@ -232,6 +237,7 @@
             <h3 class="panel-title">存档/读取</h3>
             <div class="save-row">
               <el-button color="#1fa2ff" @click="openAkaDialog">读取阿卡数据</el-button>
+              <el-button plain class="case-import" :disabled="computing || compareLoading" @click="importCase">导入排查码</el-button>
               <!-- <el-button plain :disabled="!akaSaveEnabled" :loading="akaSaving" @click="confirmSaveToAka">保存到阿卡</el-button> -->
             </div>
             <p class="note">「读取阿卡数据」从阿卡拉取角色并直接加载四件装备</p><!--  ；「保存到阿卡」将四件装备写回阿卡（需先读取角色，目标词条不参与）。-->
@@ -343,6 +349,10 @@
               <span class="preview-label">当前状态：</span>
               <code v-for="(line, gi) in characterCurrentLines" :key="gi" class="preview-block">{{ line }}</code>
               <span class="preview-label">目标词条：</span><code>{{ characterTargetPreview || '（未选择）' }}</code>
+              <div class="case-actions">
+                <el-button size="small" type="primary" plain @click="copyCase('character')">复制排查码</el-button>
+                <span>{{ result?.mode === 'character' ? '含下一步建议' : '仅含当前输入' }}</span>
+              </div>
             </div>
           </div>
 
@@ -408,7 +418,7 @@
             <h2 class="panel-title">计算结果</h2>
             <div v-if="isDone" class="done-banner">当前角色已满足目标词条，无需操作（d0）。</div>
             <p v-if="!isDone" class="dynamic-tip">
-              {{ adaptive ? '分别计算先洗哪一件最省石头，差额按后续采用最优策略估算。' : '「本轮参考」是当前四件方案的第一步，其余建议按各件的初始目标计算。' }}
+              {{ adaptive ? '分别计算先洗哪一件最省石头，差额按后续采用最优策略估算。' : '「本轮参考」允许把部分目标分给其他装备，洗法可能与单独计算不同。其余建议按各件的初始目标计算。' }}
               每洗一次，更新词条后再计算下一步。
             </p>
             <div v-for="group in characterStrategies" :key="group.title" class="action-section">
@@ -589,11 +599,13 @@
 </template>
 
 <script setup>
-import { ref, shallowRef, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, shallowRef, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import * as THREE from 'three'
 import NET from 'vanta/src/vanta.net'
 import AffixForecast from '../components/AffixForecast.vue'
+import { encodeCase, formatAdvice } from '../affix_share.mjs'
+import { copyCaseText, promptCase } from '../affix_share_ui.js'
 import AffixSimulator from '../components/AffixSimulator.vue'
 import { fetchAkaCharacterList } from '../affix_aka.js'
 import { ARK_ORIGIN2 } from '../arcana_api.js'
@@ -725,12 +737,8 @@ function saveRuleVersion() {
   }
 }
 
-watch(ruleVersion, () => {
-  saveRuleVersion()
-})
-
-watch(intDailyRuns, () => {
-  saveRuleVersion()
+watch([ruleVersion, intDailyRuns], () => {
+  if (!importingCase) saveRuleVersion()
 })
 
 const computing = ref(false)
@@ -1636,6 +1644,62 @@ const characterStrategies = computed(() => {
   return [strategy('允许秘钥时的下一步操作', false), strategy('全石头策略的下一步操作', true)]
 })
 
+// 排查码只取当前页签的输入和仍然有效的建议，不读取账号或存档。
+function copyCase(mode) {
+  const single = mode === 'single'
+  try {
+    const code = encodeCase({
+      gears: single ? [singleGear.value] : characterGears.value,
+      targets: single ? singleTargets.value : characterTargets.value,
+      ruleVersion: ruleVersion.value,
+      intDailyRuns: intDailyRuns.value,
+      p: keyP.value,
+      usePrecise: usePrecise.value,
+    })
+    let advice = ''
+    if (result.value?.mode === mode) {
+      advice = formatAdvice(single ? [
+        { rows: [{ tokens: singleKeyTokens.value }] },
+        { rows: [{ tokens: singleStoneTokens.value }], stone: true },
+      ] : characterStrategies.value)
+    }
+    return copyCaseText(code, advice)
+  } catch {
+    ElMessage.error('当前输入无法生成排查码，请检查装备和目标词条。')
+  }
+}
+
+// 导入只填表。跳过本轮偏好写入，避免把别人的设置保存为自己的默认值。
+let importingCase = false
+async function importCase() {
+  const data = await promptCase()
+  if (!data || computing.value || compareLoading.value) return
+  importingCase = true
+  activeTab.value = data.mode
+  ruleVersion.value = data.ruleVersion
+  intDailyRuns.value = data.intDailyRuns
+  keyP.value = data.p
+  if (data.mode === 'single') {
+    singleGear.value = data.gears[0]
+    singleTargets.value = data.targets.length ? data.targets : [blankTarget()]
+    singleCompareOpen.value = false
+    singleCompareResult.value = null
+    loadedAkaSingle.value = null
+  } else {
+    characterGears.value = data.gears
+    characterTargets.value = data.targets.length ? data.targets : [blankTarget(44)]
+    usePrecise.value = data.usePrecise
+    charCompareOpen.value = false
+    charCompareResult.value = null
+    loadedAkaChar.value = null
+  }
+  result.value = null
+  errorMsg.value = ''
+  await nextTick()
+  importingCase = false
+  ElMessage.success(data.mode === 'single' ? '已导入单装备输入' : '已导入四件装备输入')
+}
+
 function translateToken(tok, mode, isStone = false) {
   const num = ['', '一', '二', '三', '四']
   if (tok === 'd0') return '已经达标，无需操作'
@@ -1968,6 +2032,20 @@ h1 {
   padding: 10px 12px;
   font-size: 13px;
   line-height: 1.8;
+}
+
+.case-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  color: #526784;
+  font-size: 12px;
+}
+
+.save-row .case-import {
+  margin-left: 0;
 }
 
 .preview-label {
