@@ -36,42 +36,25 @@ export async function copyCaseText(code, advice) {
   ElMessage.success(advice ? '已复制排查码和下一步建议' : '已复制排查码，暂无计算建议')
 }
 
-export async function promptCase(checkCode) {
-  let cancelled = false
+// 只在点击导入或对导入按钮执行粘贴时读取。只还原结构化字段，不展示或上传剪贴板原文。
+export async function readClipboardCase(event) {
+  let text
   try {
-    const { value } = await ElMessageBox.prompt('粘贴短码或整段分享文本。导入会替换对应页签的装备、目标和计算设置。', '导入排查码', {
-      inputType: 'textarea',
-      inputPlaceholder: 'XL1-…',
-      confirmButtonText: '导入',
-      cancelButtonText: '取消',
-      inputValidator(value) {
-        try {
-          decodeCase(value)
-          return true
-        } catch (err) {
-          return err.message
-        }
-      },
-      // SDK 较慢时仍能取消，避免关窗后才覆盖用户刚修改的输入。
-      async beforeClose(action, box, done) {
-        if (action !== 'confirm') {
-          cancelled = true
-          return done()
-        }
-        if (!checkCode) return done()
-        if (box.confirmButtonLoading) return
-        const input = box.inputValue
-        box.confirmButtonLoading = true
-        try {
-          const ok = await checkCode(input.trim().split(/\s+/, 1)[0])
-          if (!cancelled && ok && input === box.inputValue) done()
-        } finally {
-          box.confirmButtonLoading = false
-        }
-      },
-    })
-    return decodeCase(value)
+    text = event.clipboardData
+      ? event.clipboardData.getData('text/plain')
+      : await navigator.clipboard.readText()
   } catch {
+    ElMessage.warning('无法读取剪贴板，请允许浏览器读取，或选中导入按钮后按 Ctrl+V 粘贴。')
+    return null
+  }
+  if (!text?.trim()) {
+    ElMessage.warning('剪贴板中没有文本，请先复制排查码。')
+    return null
+  }
+  try {
+    return decodeCase(text)
+  } catch (err) {
+    ElMessage.warning(err.message)
     return null
   }
 }

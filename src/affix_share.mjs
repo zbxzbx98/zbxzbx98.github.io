@@ -48,7 +48,7 @@ export function decodeCase(text) {
   check(typeof text === 'string' && text.length <= 2048)
   // 允许直接粘贴整段。只读第一项，后面的明文建议不能改变计算。
   const code = text.trim().split(/\s+/, 1)[0]
-  if (!code.startsWith('XL1-')) throw Error('请粘贴以 XL1- 开头的洗练排查码。')
+  if (!code.startsWith('XL1-')) throw Error('请先复制以 XL1- 开头的洗练排查码。')
   const body = code.slice(4, -2)
   check(code.slice(-2) === checksum(body))
   let pos = 0

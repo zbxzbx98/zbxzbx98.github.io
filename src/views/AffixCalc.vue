@@ -33,7 +33,7 @@
             <h3 class="panel-title">存档/读取</h3>
             <div class="save-row">
               <el-button color="#1fa2ff" @click="openAkaDialog">读取阿卡数据</el-button>
-              <el-button plain class="case-import" :disabled="computing || compareLoading" @click="importCase">导入排查码</el-button>
+              <el-button plain class="case-import" :disabled="computing || compareLoading" title="从剪贴板导入排查码" @click="importCase" @paste.prevent="importCase">导入排查码</el-button>
               <!-- <el-button plain :disabled="!akaSaveEnabled" :loading="akaSaving" @click="confirmSaveToAka">保存到阿卡</el-button> -->
             </div>
             <p class="note">「读取阿卡数据」从阿卡拉取角色装备并加载到当前装备</p><!-- ；「保存到阿卡」将当前装备写回阿卡（需先读取角色，目标词条不参与）。 -->
@@ -237,7 +237,7 @@
             <h3 class="panel-title">存档/读取</h3>
             <div class="save-row">
               <el-button color="#1fa2ff" @click="openAkaDialog">读取阿卡数据</el-button>
-              <el-button plain class="case-import" :disabled="computing || compareLoading" @click="importCase">导入排查码</el-button>
+              <el-button plain class="case-import" :disabled="computing || compareLoading" title="从剪贴板导入排查码" @click="importCase" @paste.prevent="importCase">导入排查码</el-button>
               <!-- <el-button plain :disabled="!akaSaveEnabled" :loading="akaSaving" @click="confirmSaveToAka">保存到阿卡</el-button> -->
             </div>
             <p class="note">「读取阿卡数据」从阿卡拉取角色并直接加载四件装备</p><!--  ；「保存到阿卡」将四件装备写回阿卡（需先读取角色，目标词条不参与）。-->
@@ -605,7 +605,7 @@ import * as THREE from 'three'
 import NET from 'vanta/src/vanta.net'
 import AffixForecast from '../components/AffixForecast.vue'
 import { encodeCase, formatAdvice } from '../affix_share.mjs'
-import { copyCaseText, promptCase } from '../affix_share_ui.js'
+import { copyCaseText, readClipboardCase } from '../affix_share_ui.js'
 import AffixSimulator from '../components/AffixSimulator.vue'
 import { fetchAkaCharacterList } from '../affix_aka.js'
 import { ARK_ORIGIN2 } from '../arcana_api.js'
@@ -1671,8 +1671,12 @@ function copyCase(mode) {
 
 // 导入只填表。跳过本轮偏好写入，避免把别人的设置保存为自己的默认值。
 let importingCase = false
-async function importCase() {
-  const data = await promptCase()
+let clipboardRequest = 0
+async function importCase(event) {
+  const id = ++clipboardRequest
+  const button = event.currentTarget
+  const data = await readClipboardCase(event)
+  if (id !== clipboardRequest || !button.isConnected) return
   if (!data || computing.value || compareLoading.value) return
   importingCase = true
   activeTab.value = data.mode
