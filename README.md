@@ -6,7 +6,7 @@ A personal toolbox built with **Vue 3 + Vite + Element Plus**, deployed on GitHu
 
 | 模块 / Module | 说明 / Description | 详细文档 / Details |
 | --- | --- | --- |
-| 胜利女神：NIKKE 装备洗练计算器 | 洗词条最优策略：期望石头/秘钥消耗与下一步操作 | [docs/affix-calc.md](docs/affix-calc.md) |
+| 胜利女神：NIKKE 装备洗练计算器 | 单件与四件洗练策略、资源期望、逐件建议和概率预览 | [docs/affix-calc.md](docs/affix-calc.md) |
 | 国服前哨基地资源产出计算器 | 按主线进度计算前哨基地产出，附芯尘（红球）表查询 | [docs/nikke-calc.md](docs/nikke-calc.md) |
 | 在线数独求解器 | 9×9 数独候选剪枝 + 回溯求解 | [docs/sudoku.md](docs/sudoku.md) |
 
@@ -18,13 +18,19 @@ A personal toolbox built with **Vue 3 + Vite + Element Plus**, deployed on GitHu
 
 ## 1. 装备洗练计算器 / Gear Affix Reroll Calculator
 
-计算随机装备洗练的最优策略：给定当前装备与目标词条，输出**全石头期望**、**秘钥策略石头期望**与**秘钥期望**，并给出下一步最优操作（锁定/变更效果/变更数值/解锁）。
+输入当前装备和目标词条，比较**全石头**与**允许秘钥**两套策略的期望消耗。国服版和国际服版使用相同的新洗练规则，旧版可单独切换。
 
-- 单装备 / 角色（四件合计）两种模式；
-- 目标词条支持**多选合并**（如 `bsbj11` = 暴击伤害或暴击率 11 阶，抽中任意一个即达标）；
-- **洗词条模拟器**：随机模拟（目标有 20% 概率合并成双词条）与自定义模拟；
-- **秘钥使用概率阈值 p**、**期望攒资源时间**、**对比变更**；
-- 核心算法：压缩状态空间 + Gauss-Seidel 价值迭代的精确 MDP（详见文档）。
+| 计算模式 | 目标与算法 | 如何看建议 |
+| --- | --- | --- |
+| 单装备 | 用有限状态马尔可夫决策过程（MDP）精确求解。合并目标 `bsbj11` 要求暴击伤害或暴击率任一达到 11 阶 | 查看解锁、上锁和洗练顺序 |
+| 四件装备，单个非合并目标 | 在 4,845 个四件组合状态上精确求解，支持最低覆盖件数 | 比较先洗每件一次的总期望，标出最低、并列最低和额外消耗 |
+| 四件装备，多目标或合并目标 | 合并成员的阶数可以累加。算法比较候选分配，并根据洗练结果动态调整剩余目标 | 「本轮参考」按四件方案计算，其他建议按各件初始目标计算。结果为近似估算 |
+
+例如，`gj4@4` 表示攻击力合计至少 4 阶，且四件各有一条攻击力。即使一件已有 4 阶，其余三件仍需洗出攻击力。
+
+- **逐件建议与概率预览**会区分已达标和未分配目标，列出结果分布、达标概率及改善最大的结果。每洗一次，更新词条后再计算下一步。
+- **初始参考分配**列出固定子目标的单件消耗。动态分配下，各件期望之和可能与角色总期望不同。
+- 支持秘钥阈值、攒资源时间估算、对比变更、随机与自定义模拟，以及通过剪贴板分享和导入排查码。
 
 详细说明（功能与核心算法）：[docs/affix-calc.md](docs/affix-calc.md)
 
@@ -87,9 +93,13 @@ npm run build    # 生产构建（main：全部页面 -> dist/）
 │  │  ├─ Effect.vue           # 开始页
 │  │  └─ Home.vue             # 主页
 │  ├─ components/
+│  │  ├─ AffixForecast.vue    # 下一步概率预览
 │  │  └─ AffixSimulator.vue   # 洗词条模拟器
-│  ├─ affix_solver.js         # 单装备精确 MDP 求解器
-│  ├─ affix_4gear_solver.js   # 角色版求解器（分解近似 + 精确路径）
+│  ├─ affix_solver.js         # 单件 MDP 与动态分配的后续成本
+│  ├─ affix_4gear_solver.js   # 四件求解入口与单目标状态表
+│  ├─ affix_allocation.js     # 多目标与合并目标的动态分配
+│  ├─ affix_share.mjs         # 排查码编解码与建议文本
+│  ├─ affix_share_ui.js       # 剪贴板读写
 │  └─ workers/
 │     └─ affix.worker.js      # 计算 Worker
 ├─ public/
